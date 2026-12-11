@@ -1,0 +1,1 @@
+"""Deeply free AI API - OpenAI-compatible middleman for DeepAI."""

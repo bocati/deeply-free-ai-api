@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{{ product_name }} — Dashboard</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}" />
+  <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='assets/favicon.ico') }}" />
+</head>
+<body>
+  <main class="container">
+    <header class="site-header">
+      <span class="header-art" aria-hidden="true"></span>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <img class="brand-gif" src="{{ url_for('static', filename='icon/dashboard_icon.gif') }}" alt="" onerror="this.style.display='none'" />
+        </span>
+        <div class="brand-copy">
+          <div class="brand-heading">
+            <h1>{{ product_name }}</h1>
+            <a class="site-link" href="https://www.deepai.org" target="_blank" rel="noopener noreferrer">
+              <span class="site-link-text">https://www.deepai.org</span>
+              <span class="site-link-ext" aria-hidden="true">↗</span>
+              <span class="sr-only">(opens in a new tab)</span>
+            </a>
+          </div>
+          <p class="tagline">OpenAI-compatible<span class="tagline-dot" aria-hidden="true">•</span>DeepAI upstream</p>
+        </div>
+      </div>
+    </header>
+
+    {% if awaken is not none %}
+    <section class="awaken-bar{{ ' is-running' if awaken.running else '' }}{{ ' is-off' if not awaken.enabled else '' }}"
+             id="awaken-bar" role="status" aria-live="polite"
+             data-next-run="{{ awaken.next_run_at if awaken.next_run_at else '' }}"
+             data-interval="{{ awaken.interval }}"
+             data-running="{{ '1' if awaken.running else '0' }}"
+             data-enabled="{{ '1' if awaken.enabled else '0' }}">
+      <span class="awaken-pulse" aria-hidden="true"></span>
+      <span class="awaken-label">Keys awakening in</span>
+      <span class="awaken-clock" id="awaken-clock">{{ awaken_clock }}</span>
+      <span class="awaken-meta" id="awaken-meta" title="{{ awaken_detail }}"></span>
+      <button type="button" class="awaken-now" id="awaken-now">Awaken now</button>
+    </section>
+    {% endif %}
+
+    <section class="warn-banner" role="note" aria-label="Caution about DeepAI">
+      <span class="warn-banner-icon" aria-hidden="true">⚠️</span>
+      <p class="warn-banner-text"><strong>Note:</strong> DeepAI is a small AI company and publicly state that they save your chat messages. Their models have not been benchmarked or thoroughly tested yet, so a model's advertised intelligence or memory may not hold up in practice.</p>
+    </section>
+
+    {% if import_added is not none or import_duplicates is not none or import_invalid is not none or import_error %}
+    <section class="card notice {{ 'notice-error' if import_error else 'notice-ok' }}">
+      {% if import_error %}
+        <p><strong>Import failed:</strong>
+          {% if import_error == 'no_file' %}No file selected.{% elif import_error == 'parse_failed' %}Could not parse the uploaded file.{% else %}{{ import_error }}{% endif %}
+        </p>
+      {% else %}
+        <p><strong>Import complete:</strong> {{ import_added or 0 }} added, {{ import_duplicates or 0 }} duplicates skipped, {{ import_invalid or 0 }} invalid/skipped.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <section class="card">
+      <h2>Add API Key</h2>
+      <form method="post" action="{{ url_for('dashboard.api_add_key') }}" class="row-form">
+        <input type="text" name="label" placeholder="Label (optional)" />
+        <input type="password" name="api_key" placeholder="API key" required />
+        <button type="submit">Add Key</button>
+      </form>
+      <p class="hint">Keys are stored locally in the workspace database and tried in ascending ID order. Keys are masked in this view.</p>
+    </section>
+
+    <section class="card">
+      <h2>Import API Keys from File</h2>
+      <form method="post" action="{{ url_for('dashboard.api_import_keys') }}" enctype="multipart/form-data" class="row-form wrap">
+        <input type="text" name="label" placeholder="Label for imported keys (optional)" />
+        <input type="file" name="keys_file" accept=".json,.txt,text/plain,application/json" required />
+        <button type="submit">Import Keys</button>
+      </form>
+      <p class="hint">Two formats work: <strong>JSON</strong> — a list like <code>["key1","key2"]</code>, or an object with a <code>keys</code> list like <code>{"keys":["key1"]}</code> — or <strong>plain text</strong> (one key per line in a <code>.txt</code> file; blank and comment lines are ignored). Duplicate keys are skipped.</p>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <h2>Configured Keys</h2>
+        {% if keys %}
+        <form method="post" action="{{ url_for('dashboard.api_clear_keys') }}" onsubmit="return confirm('Remove ALL {{ keys|length }} API key(s) from the database? This cannot be undone.');">
+          <input type="hidden" name="_method" value="DELETE" />
+          <button type="submit" class="danger">Remove all keys</button>
+        </form>
+        {% endif %}
+      </div>
+      {% if keys %}
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th><th>Label</th><th>Key</th><th>Credits</th><th>Session</th><th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for k in keys %}
+          <tr data-key-id="{{ k.id }}">
+            <td>{{ k.id }}</td>
+            <td>{{ k.label }}</td>
+            <td>
+              <div class="key-cell">
+                <code class="key-value blurred" data-full="{{ k.api_key }}">{{ k.api_key }}</code>
+                <button type="button" class="icon-btn toggle-key-btn" aria-label="Show key" title="Show key">
+                  <img class="toggle-key-icon" src="{{ url_for('static', filename='icons/eye-svgrepo-com.svg') }}" alt="" aria-hidden="true" />
+                </button>
+              </div>
+            </td>
+            <td>
+              <div class="credits-cell">
+                <button type="button" class="check-credits-btn" data-key-id="{{ k.id }}">Check</button>
+                <span class="credits-result" data-key-id="{{ k.id }}">—</span>
+              </div>
+            </td>
+            <td>
+              <div class="credits-cell">
+                <button type="button" class="provision-btn" data-key-id="{{ k.id }}" title="Replicate the desktop app sign-in for this key and measure whether it receives image pixels">Provision</button>
+                <span class="session-result credits-{{ 'ok' if k.session.vision else ('err' if k.session.vision is not none else 'unknown') }}" data-key-id="{{ k.id }}"
+                      title="{{ ('checked ' ~ k.session.checked_at ~ ' · check-ins: ' ~ k.session.check_ins) if k.session.checked_at else 'not measured yet' }}">{{ 'vision: images' if k.session.vision else ('vision: placeholder' if k.session.vision is not none else '—') }}</span>
+              </div>
+            </td>
+            <td>
+              <div class="actions">
+                <form method="post" action="{{ url_for('dashboard.api_remove_key', key_id=k.id) }}" onsubmit="return confirm('Remove this key?');">
+                  <input type="hidden" name="_method" value="DELETE" />
+                  <button type="submit" class="danger">Remove</button>
+                </form>
+                <form method="post" action="{{ url_for('dashboard.api_toggle_key', key_id=k.id) }}">
+                  <button type="submit" class="toggle-btn {{ 'toggle-on' if k.enabled else 'toggle-off' }}">{{ 'Enabled' if k.enabled else 'Disabled' }}</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p>No API keys configured yet. Add one above to enable proxy requests.</p>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>How to get an API key</h2>
+      <div class="instructions">
+        <ol class="steps">
+          <li class="step">
+            <p>Go to <a href="https://www.deepai.org" target="_blank" rel="noopener noreferrer">deepai.org</a> and click the <strong>Login</strong> button in the top-right corner.</p>
+            <figure class="shot">
+              <img src="{{ url_for('static', filename='assets/api_key_instructions/login.png') }}" loading="lazy" onerror="this.style.display='none'" />
+              <!-- <figcaption>Login button <code>login.png</code></figcaption> -->
+            </figure>
+          </li>
+          <li class="step">
+            <p>Sign-up with a <strong>Google (Gmail) account</strong>. This part matters: a key from any other sign-up method will not work. Apple sign-up may work, but it is untested.</p>
+            <figure class="shot">
+              <img src="{{ url_for('static', filename='assets/api_key_instructions/sign-up.png') }}" loading="lazy" onerror="this.style.display='none'" />
+            </figure>
+            <p class="warn-note"><span class="warn-icon" aria-hidden="true">⚠️</span><span><strong>Important:</strong> sign up with the <strong>Google</strong> or <strong>Apple</strong> button. The email form under “Or signup with email” will not produce a working key.</span></p>
+          </li>
+          <li class="step">
+            <p>Click the person icon in the top-right corner, then choose <strong>Dashboard</strong>.</p>
+            <figure class="shot">
+              <img src="{{ url_for('static', filename='assets/api_key_instructions/dashboard.png') }}" loading="lazy" onerror="this.style.display='none'" />
+              <!-- <figcaption>Account menu <code>dashboard.png</code></figcaption> -->
+            </figure>
+          </li>
+          <li class="step">
+            <p>In the dashboard, click the copy button beside <strong>My API Key</strong>. Your key is now on the clipboard.</p>
+            <figure class="shot">
+              <img src="{{ url_for('static', filename='assets/api_key_instructions/copy-key.png') }}" loading="lazy" onerror="this.style.display='none'" />
+              <!-- <figcaption>Copy button <code>copy-key.png</code></figcaption> -->
+            </figure>
+          </li>
+          <li class="step">
+            <p>Paste the key into <strong>Add API Key</strong> at the top of this page, and you are ready to steal from Dario!</p>
+            <figure class="shot">
+              <img src="{{ url_for('static', filename='assets/api_key_instructions/dario_sad.png') }}" loading="lazy" onerror="this.style.display='none'" />
+              <figcaption>dario when you dont spend thousands of dollars on tokens</figcaption>
+            </figure>
+          </li>
+          <li class="step">
+            <p><strong>Optional:</strong> if you want the models to actually <strong>see images and videos</strong> instead of receiving a text placeholder, click <strong>Provision</strong> next to a key in <strong>Configured Keys</strong> above. It replays the desktop app's sign-in for that key and then reports what the upstream hands it: <strong>vision: images</strong> (green) or <strong>vision: placeholder</strong> (red).</p>
+          </li>
+          <li class="step">
+            <p>Enjoy the slop and spending <strong>weeks</strong> configuring your slop harness!</p>
+            <figure class="shot">
+              <img src="{{ url_for('static', filename='assets/api_key_instructions/enjoy.gif') }}" loading="lazy" onerror="this.style.display='none'" />
+              <figcaption>you in a few days</figcaption>
+            </figure>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>AI Models</h2>
+      <div class="models-toolbar">
+        <button type="button" id="fetch-models-btn">Fetch Latest Models</button>
+        <span id="models-status" class="models-status" role="status" aria-live="polite"></span>
+      </div>
+      <div id="models-list" class="model-list"></div>
+    </section>
+
+    <section class="card" id="pi-card" data-proxy-base="{{ proxy_base_url }}">
+      <h2>Connect to Pi Harness</h2>
+      <p>Add this provider to your <strong>Pi harness</strong> models configuration (default path: <code>~/.pi/agent/models.json</code>).</p>
+      <p>Proxy base URL: <code>{{ proxy_base_url }}</code></p>
+      <p class="hint">The file is built on demand from the live catalogue, so it always lists the models this
+        proxy serves right now. The <code>apiKey</code> is a dummy value: the proxy ignores incoming keys, but Pi
+        keeps every provider out of <code>/model</code> until one resolves, so it has to be there.</p>
+      <button type="button" class="copy-btn json-toggle" id="open-models-json" aria-expanded="false"
+        aria-controls="models-json-panel">Open models.json</button>
+      <div class="json-panel" id="models-json-panel" hidden>
+        <div class="code-head">
+          <span class="code-lang"><span class="code-dot" aria-hidden="true"></span>json</span>
+          <span class="code-actions">
+            <button type="button" class="copy-btn" id="copy-models-json">Copy</button>
+          </span>
+        </div>
+        <pre class="json-panel-code"><code id="models-json-code" class="json-code">Fetching latest models…</code></pre>
+      </div>
+    </section>
+
+    <section class="card small">
+      <h2>API Endpoints</h2>
+      <p>OpenAI-compatible base URL: <code>{{ proxy_base_url }}</code></p>
+      <p><code>{{ proxy_base_url }}/chat/completions</code>, <code>{{ proxy_base_url }}/models</code></p>
+      <p>Attachments: <code>POST {{ proxy_base_url }}/files</code> then reference the returned
+        <code>file-…</code> id from a message as
+        <code>{"type":"file","file":{"file_id":"…"}}</code>.</p>
+      <p>Images work in every dialect (<code>image_url</code>, Anthropic <code>image.source</code>,
+        Responses <code>input_image</code>, or an <code>http(s)</code> URL) and are reshaped to the one
+        form the upstream accepts, within the configured size budgets.</p>
+    </section>
+
+  </main>
+  <div class="shot-viewer" id="shot-viewer" role="dialog" aria-modal="true" aria-label="Screenshot preview" aria-hidden="true" tabindex="-1">
+    <img alt="" />
+  </div>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

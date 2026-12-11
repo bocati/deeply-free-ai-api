@@ -1,0 +1,82 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.env
+
+# IDE/OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local DBs/logs (if any)
+*.log
+
+# Local runtime data (API keys DB, devices, attachments)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Tooling artifacts and session caches
+.freebuff/
+.codex/
+.claude/
+.cursor/
+.gemini/
+.qwen/
+.continue/
+.aider*
+.cloud-attachments/
+.asarwork/
+.pi/
+.pi-*
+*.session
+*.session.json
+*_transcript.md
+*.trajectory.json
+harness-logs/
+logs/
+.cache/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# Node
+node_modules/
+package-lock.json
+
+# Reverse-engineering scratch (app asar, dumps, probes)
+*.asar
+*.pkl
+_asar_js/
+asar_extract/
+scratch/
+scratch.*
+tmpprobe/
+tmpwork/
+tmp-history.db
+*.bin
+*.vaddr
+.tmp_*
+.tmp-*
+
+# Root-level scratch dumps from RE sessions
+/*.json
+/*.js
+/*.txt
+/C
+/asarm2.py
+/attest_clean.py
+/brute.py
+/clean_session.py
+/probe2.py
+/probe3.py
