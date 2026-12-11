@@ -24,7 +24,6 @@ from src.proxy.reasoning import (
 )
 from src.proxy.retry_policy import (
     RETRY_AFTER_DEFAULT_SECONDS,
-    SESSION_BUSY_STATUS,
     build_exhausted_keys_error,
     build_no_keys_error,
     is_capacity_busy,

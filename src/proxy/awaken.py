@@ -33,6 +33,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import httpx
 
 from src.config import Settings
+from src.proxy.deepai_headers import DEFAULT_UPSTREAM_USER_AGENT
 from src.proxy import vision
 from src.keys.profiles import (
     BootRecord,
@@ -40,7 +41,6 @@ from src.keys.profiles import (
     Profile,
     ProfileStore,
     fingerprint,
-    now_iso,
     utc_day,
 )
 
@@ -193,7 +193,7 @@ def _boot_headers(
     headers = {
         "Content-Type": "application/json",
         # The lane only runs its client paths for the desktop user agent.
-        "User-Agent": "node",
+        "User-Agent": DEFAULT_UPSTREAM_USER_AGENT,
         "Api-Key": api_key,
         # This key's own device identity, not this machine's.
         "X-DeepAI-Code-Instance": profile.instance_id,

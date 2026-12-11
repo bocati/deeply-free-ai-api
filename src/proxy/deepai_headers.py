@@ -176,23 +176,3 @@ def build_upstream_headers(
         headers.setdefault("X-DeepAI-Code-Machine", fingerprint)
     headers["Api-Key"] = api_key
     return headers
-
-
-def build_deepai_headers(
-    api_key: str,
-    *,
-    lane: str = DEEPAI_LANE_VERSION,
-    session_affinity: Optional[str] = None,
-    instance_id: Optional[str] = None,
-) -> Dict[str, str]:
-    headers: Dict[str, str] = {
-        "Api-Key": api_key,
-        "X-DeepAI-Code-Theos": str(lane),
-        "X-DeepAI-Code-Instance": instance_id or deepai_instance_id(),
-    }
-    fingerprint = machine_fingerprint()
-    if fingerprint:
-        headers["X-DeepAI-Code-Machine"] = fingerprint
-    if session_affinity:
-        headers["X-Session-Affinity"] = session_affinity
-    return headers

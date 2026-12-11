@@ -379,25 +379,6 @@ def _with_reasoning_content(payload: Any) -> bool:
     return changed
 
 
-def _mirrored_line(line: bytes) -> bytes:
-    """Rewrite one SSE line that carries reasoning text, or return it unchanged."""
-    stripped = line.strip()
-    if not stripped.startswith(b"data:"):
-        return line
-    data = stripped[5:].strip()
-    if not data or data == b"[DONE]":
-        return line
-    try:
-        payload = json.loads(data.decode("utf-8", errors="replace"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return line
-    if not _with_reasoning_content(payload):
-        return line
-    return b"data: " + json.dumps(
-        payload, ensure_ascii=False, separators=(",", ":")
-    ).encode("utf-8")
-
-
 def mirror_reasoning_content(stream: Iterator[bytes], content_type: str) -> Iterator[bytes]:
     """Relay a chat response, adding `reasoning_content` beside `reasoning`.
 

@@ -618,16 +618,6 @@ strong { color: #eef4ff; font-weight: 650; }
   50% { transform: scale(1.16) rotate(-5deg); opacity: 1; }
 }
 
-/* YouTube embed variant of a shot: fixed 16:9 frame, no image sizing rules */
-.shot-video { width: min(100%, 640px); }
-
-.shot-video iframe {
-  display: block;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  border: 0;
-  background: #0b1220;
-}
 
 /* ---- LLM models browser ------------------------------------------------- */
 
@@ -1043,15 +1033,6 @@ body.no-scroll { overflow: hidden; }
 
 /* ---- Code block --------------------------------------------------------- */
 
-.code-box {
-  margin: 14px 0 0;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  overflow: hidden;
-  background: #0a0f1e;
-  box-shadow: 0 8px 22px rgba(4, 8, 18, .3);
-}
-
 .code-head {
   display: flex;
   align-items: center;
@@ -1104,31 +1085,6 @@ body.no-scroll { overflow: hidden; }
 
 .copy-btn:hover { background: var(--accent-soft); border-color: var(--accent); color: #bfe0ff; box-shadow: none; }
 .copy-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-.code-block {
-  margin: 0;
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  padding: 14px 16px;
-  overflow: auto;
-  max-height: 520px;
-  font-family: var(--mono);
-  scrollbar-width: thin;
-  scrollbar-color: #26324d #0a0f1e;
-}
-
-.code-block code {
-  background: transparent;
-  border: 0;
-  padding: 0;
-  white-space: pre;
-  display: block;
-  color: #dce7ff;
-  font-size: .82rem;
-  line-height: 1.55;
-  font-family: inherit;
-}
 
 /* JSON syntax colours, VS Code dark+ palette */
 .tok-key { color: #9cdcfe; }

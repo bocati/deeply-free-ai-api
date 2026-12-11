@@ -41,7 +41,9 @@ def fetch_key_theos_credits(settings: Settings, api_key: str, timeout_s: float =
     """
     base = (settings.upstream.base_url or "").rstrip("/")
     url = base + "/theos"
-    headers: Dict[str, str] = build_upstream_headers(settings.upstream.static_headers, api_key)
+    headers: Dict[str, str] = build_upstream_headers(
+        settings.upstream.static_headers, api_key, lane=settings.lane_version
+    )
     headers.setdefault("Accept", "application/json")
 
     timeout = httpx.Timeout(connect=5.0, read=timeout_s, write=5.0, pool=5.0)

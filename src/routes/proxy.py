@@ -6,8 +6,7 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
-import httpx
-from flask import Blueprint, Response, current_app, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from src.proxy.deepai_headers import build_upstream_headers
 from src.proxy import upstream

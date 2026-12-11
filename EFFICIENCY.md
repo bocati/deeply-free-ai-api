@@ -4,7 +4,7 @@ A record of what was measured, what was changed, and what the change bought.
 Every number below was produced by a command in this repository on 2026-12-10;
 nothing here is quoted from the removed design docs.
 
-Verification for every claim: `python -m unittest discover -s tests` → **222 tests, OK**.
+Verification for every claim: `python -m unittest discover -s tests` → **226 tests, OK**.
 The same suite passes in a clean virtual environment with only `requirements.txt`
 installed (**202 pass, 20 skip** — the image tests skip because Pillow is optional).
 

@@ -39,6 +39,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from src.config import Settings
+from src.proxy.deepai_headers import DEFAULT_UPSTREAM_USER_AGENT
 from src.proxy import attest
 from src.proxy.deepai_headers import build_upstream_headers, deepai_instance_id
 
@@ -70,7 +71,9 @@ REASONING_PROBE_TIMEOUT_SECONDS = 60.0
 REASONING_PROBE_RETRY_SECONDS = 300.0
 REASONING_VERDICT_TTL_SECONDS = 24 * 3600.0
 
-USER_AGENT = "node"
+# The lane only runs its image pipeline for the desktop client's own user agent;
+# one definition lives in deepai_headers with the full explanation.
+USER_AGENT = DEFAULT_UPSTREAM_USER_AGENT
 
 
 @dataclass
@@ -117,14 +120,6 @@ def _headers(settings: Settings, api_key: str) -> Dict[str, str]:
 
 def _base(settings: Settings) -> str:
     return settings.upstream.base_url.rstrip("/")
-
-
-def _api_base(settings: Settings) -> str:
-    """The control origin (account endpoints live one level above the model base)."""
-    base = _base(settings)
-    if base.endswith("/deepai_code"):
-        return base[: -len("/deepai_code")]
-    return base
 
 
 # --- attestation -------------------------------------------------------------

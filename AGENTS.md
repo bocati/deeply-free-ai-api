@@ -104,7 +104,7 @@ python -m venv .venv
 .venv/Scripts/python -m src.main                             # PORT=0 → ephemeral port
 
 # tests (the project's only quality gate)
-python -m unittest discover -s tests -v        # 222 tests, ~3.5 s (20 skip without Pillow)
+python -m unittest discover -s tests -v        # 226 tests, ~3.5 s (20 skip without Pillow)
 python -m unittest tests.test_proxy_retries    # one module
 ```
 
@@ -201,7 +201,7 @@ Corrections to the removed record:
 | A quota error with **no** refresh timestamp rests the key 30 s | No cooldown is recorded at all; only an already-past timestamp gets 30 s |
 | Keys are read from the DB "for every pass" | Read once per request; the same list drives all passes |
 | `compact_api_key_ids()` also runs from `remove_all_keys()` | It does not; `wipe_api_keys()` deletes rows and resets the sequence |
-| `key_profiles.json` writes happen under the `RLock` | The lock only guards payload construction; `os.replace` runs outside it |
+| `key_profiles.json` writes happen under the `RLock` | A dedicated save lock is held across the snapshot, the write and the replace, so two threads cannot drop one update |
 | `Cache-Control: no-store` on models responses | Only list responses set it; `/v1/models/<id>` sets none |
 | No keys → `503 no_keys` | True for `/v1/models`; `/v1/models/<id>` answers `404 model_not_found` |
 | "Never log a key value" | `session.py`/`vision.py` log `api_key[:8]` |
