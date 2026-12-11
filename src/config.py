@@ -31,7 +31,7 @@ DEFAULT_REQUEST_IMAGES_TOTAL_BYTES = 20 * 1024 * 1024
 DEFAULT_REQUEST_IMAGE_MAX_COUNT = 50
 
 # The lane's own image budget: prompt tokens grow with pixel area up to a plateau of
-# roughly 1.6 MP and stop there (measured, AGENTS.md §6.3), so a larger image costs
+# roughly 1.6 MP and stop there (upstream measurement; unverified offline), so a larger image costs
 # upload time without reaching the model. Images are scaled to this budget instead of
 # being dropped; `detail: "low"` asks for a cheaper half-megapixel copy.
 DEFAULT_REQUEST_IMAGE_MAX_PIXELS = 1_600_000
@@ -155,7 +155,7 @@ class Settings:
     reasoning_key_routing: bool = True
     # Keep the reasoning text the lane sent for each assistant message and replay it as
     # `reasoning_content` on the next turn. Without it the lane stops reasoning for the
-    # rest of a conversation (measured 2026-12-11, AGENTS.md §6.5).
+    # rest of a conversation (upstream measurement; unverified offline).
     reasoning_replay_cache: bool = True
     # Replay the desktop app's start-up handshake (three chained check-ins and a
     # session_turn) before an attested reasoning turn. The lane remembers the result.

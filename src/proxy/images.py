@@ -1,6 +1,6 @@
 """Image bytes: send the lane the pixels it actually uses.
 
-Measured against the lane (AGENTS.md §6.3), with an attested session and the prompt
+Measured against the lane (upstream measurement; unverified offline), with an attested session and the prompt
 cache defeated:
 
 * The prompt cost of an image grows with pixel area up to a plateau of roughly 1.6 MP
