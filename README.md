@@ -71,6 +71,8 @@ Everything lives in `.env` (created on first run). The defaults are fine for loc
 | `HOST` | `127.0.0.1` | Network interface to listen on |
 | `PORT` | `6748` | Port to listen on |
 | `DASHBOARD_TOKEN` | *(empty)* | Optional password for the dashboard |
+| `WAITRESS_THREADS` | `16` | How many conversations can be in flight at once (each stream holds one thread) |
+| `ATTACHMENT_TTL_SECONDS` | `604800` | Delete uploaded files after a week; `0` keeps them |
 
 To change the port, edit `PORT` in `.env` and start again.
 

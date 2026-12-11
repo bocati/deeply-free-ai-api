@@ -32,7 +32,7 @@ DEEPAI_LANE_VERSION = DEFAULT_LANE_VERSION
 # keeps one instance id for its whole run, and the lane treats a client instance as a
 # known session once it has checked in repeatedly; a fresh id on every restart throws
 # that away, so the id is persisted instead of regenerated.
-INSTANCE_ID_FILE = Path("data") / "deepai_instance"
+INSTANCE_ID_FILE = Path(__file__).resolve().parents[2] / "data" / "deepai_instance"
 
 # The desktop client's own HTTP stack (undici) reports this user agent on every lane
 # call, and the lane only encodes image pixels for requests that present it: a chat

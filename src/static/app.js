@@ -1,24 +1,75 @@
 // Dashboard enhancements
 document.addEventListener("DOMContentLoaded", () => {
+  // Clipboard write with a fallback for non-secure origins: `navigator.clipboard`
+  // only exists on https or localhost, and a user can reach this dashboard over a
+  // LAN address, where the API is undefined rather than merely denied.
+  async function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {
+        /* fall through to the textarea path */
+      }
+    }
+    const scratch = document.createElement("textarea");
+    scratch.value = text;
+    scratch.setAttribute("readonly", "");
+    scratch.style.position = "fixed";
+    scratch.style.top = "-1000px";
+    scratch.style.opacity = "0";
+    document.body.appendChild(scratch);
+    scratch.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (_) {
+      ok = false;
+    }
+    document.body.removeChild(scratch);
+    return ok;
+  }
+
+  document.querySelectorAll(".copy-key-btn").forEach((btn) => {
+    const icon = btn.querySelector(".copy-key-icon");
+    const original = icon ? icon.src : "";
+    btn.addEventListener("click", async () => {
+      const cell = btn.closest(".key-cell");
+      const code = cell && cell.querySelector(".key-value");
+      const key = code && (code.dataset.full || code.textContent || "").trim();
+      if (!key) return;
+      const ok = await copyText(key);
+      btn.title = ok ? "Copied" : "Copy failed";
+      btn.setAttribute("aria-label", btn.title);
+      if (icon) icon.src = ok ? "/static/icons/check-svgrepo-com.svg" : original;
+      setTimeout(() => {
+        if (icon) icon.src = original;
+        btn.title = "Copy key";
+        btn.setAttribute("aria-label", "Copy key");
+      }, 1400);
+    });
+  });
+
   document.querySelectorAll(".toggle-key-btn").forEach((btn) => {
     const icon = btn.querySelector(".toggle-key-icon");
     btn.addEventListener("click", () => {
       const cell = btn.closest(".key-cell");
       const code = cell && cell.querySelector(".key-value");
       if (!code) return;
-      const showing = code.dataset.visible === "true";
-      if (showing) {
-        code.classList.add("blurred");
-        code.dataset.visible = "false";
-        if (icon) icon.src = "/static/icons/eye-svgrepo-com.svg";
-        btn.setAttribute("aria-label", "Show key");
-        btn.title = "Show key";
-      } else {
+      // A blurred key cannot be read or copied; revealing it restores both.
+      const hidden = code.classList.contains("blurred");
+      if (hidden) {
         code.classList.remove("blurred");
         code.dataset.visible = "true";
         if (icon) icon.src = "/static/icons/eye-slash-svgrepo-com.svg";
         btn.setAttribute("aria-label", "Hide key");
         btn.title = "Hide key";
+      } else {
+        code.classList.add("blurred");
+        code.dataset.visible = "false";
+        if (icon) icon.src = "/static/icons/eye-svgrepo-com.svg";
+        btn.setAttribute("aria-label", "Show key");
+        btn.title = "Show key";
       }
     });
   });

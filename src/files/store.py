@@ -133,13 +133,43 @@ class FileStore:
     def delete(self, file_id: str) -> bool:
         if not self.is_valid_id(file_id):
             return False
-        removed = False
-        for path in (self._data_path(file_id), self._meta_path(file_id)):
-            try:
-                path.unlink()
-                removed = True
-            except OSError:
+        try:
+            self._data_path(file_id).unlink()
+            removed = True
+        except OSError:
+            removed = False
+        try:
+            self._meta_path(file_id).unlink()
+        except OSError:
+            pass
+        return removed
+
+    def prune(self, max_age_seconds: float, now: float | None = None) -> int:
+        """Delete attachments older than `max_age_seconds`; returns how many went.
+
+        Uploaded files are never referenced again once a conversation is over, so
+        without this they accumulate on disk for the life of the install.
+        """
+        if max_age_seconds <= 0:
+            return 0
+        cutoff = (time.time() if now is None else now) - max_age_seconds
+        removed = 0
+        for meta_path in self.directory.glob("file-*.json"):
+            record = self.get(meta_path.stem)
+            if record is None:
                 continue
+            if record.created_at < cutoff and self.delete(record.id):
+                removed += 1
+        # A crash between the data and metadata write can strand a body with no
+        # sidecar; nothing can list or address it, so it is unreachable forever.
+        for data_path in self.directory.glob("file-*.bin"):
+            if not self._meta_path(data_path.stem).exists():
+                try:
+                    if data_path.stat().st_mtime < cutoff:
+                        data_path.unlink()
+                        removed += 1
+                except OSError:
+                    continue
         return removed
 
     def list(self, purpose: str | None = None) -> list[StoredFile]:

@@ -41,7 +41,7 @@ def _error_candidates(payload: Any) -> list[dict]:
     return candidates
 
 
-def is_swappable_403(status_code: int, body_bytes: bytes, headers: Optional[dict] = None) -> bool:
+def is_swappable_403(status_code: int, body_bytes: bytes) -> bool:
     """Return True when the error indicates credits/quota exhaustion and another key should be tried.
 
     Includes the exact DeepAI machine_required 403 and common "not enough credits/quota" signals.
@@ -76,19 +76,19 @@ def is_swappable_403(status_code: int, body_bytes: bytes, headers: Optional[dict
         hay_parts.append(body_bytes.decode("utf-8", errors="replace"))
 
     hay = " ".join(hay_parts).lower()
+    # Balance-specific only. A generic `429 rate limit exceeded` is capacity, not
+    # quota: matching it here sent the turn through every key in the pool before
+    # returning the same 429, and did it again on the next request.
     markers = (
         "insufficient",
         "not enough credits",
         "out of credits",
         "no credits",
-        "credit",
-        "credits",
         "quota",
         "balance",
         "theos",
         "machine_required",
         "daily limit",
-        "exceeded",
     )
     return any(m in hay for m in markers)
 

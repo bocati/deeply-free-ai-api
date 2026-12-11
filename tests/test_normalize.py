@@ -33,8 +33,7 @@ PNG_DATA_URL = "data:image/png;base64," + base64.b64encode(PNG_BYTES).decode()
 
 def make_settings(**overrides) -> Settings:
     settings = Settings(
-        turso_database_url="file::memory:",
-        turso_auth_token=None,
+        db_path=Path(":memory:"),
         host="127.0.0.1",
         port=8000,
         debug=False,

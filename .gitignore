@@ -75,6 +75,8 @@ tmp-history.db
 /*.txt
 /C
 /asarm2.py
+# Root-level scratch dumps; the one real root *.txt (requirements.txt) is un-ignored below.
+!/requirements.txt
 /attest_clean.py
 /brute.py
 /clean_session.py

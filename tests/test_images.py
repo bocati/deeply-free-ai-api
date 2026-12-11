@@ -13,7 +13,10 @@ import unittest
 import zlib
 from unittest import mock
 
-from PIL import Image, ImageDraw, ImageFont
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # Pillow is optional: skip the suite instead of failing import
+    Image = ImageDraw = ImageFont = None
 
 from src.proxy import images
 
@@ -65,6 +68,10 @@ def _tiny_png(size=(320, 160)):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b"")
 
 
+_requires_pillow = unittest.skipIf(Image is None, "Pillow is not installed")
+
+
+@_requires_pillow
 class DimensionTests(unittest.TestCase):
     def test_png_dimensions(self) -> None:
         self.assertEqual(images.image_dimensions(_png((800, 600))), (800, 600))
@@ -93,6 +100,7 @@ class DimensionTests(unittest.TestCase):
         )
 
 
+@_requires_pillow
 class ShrinkTests(unittest.TestCase):
     def setUp(self) -> None:
         images.reset()
@@ -126,9 +134,9 @@ class ShrinkTests(unittest.TestCase):
         self.assertLessEqual(len(result["data"]), 120_000)
 
     def test_screenshot_keeps_a_lossless_or_small_encoding(self) -> None:
-        result = images.shrink(_screenshot((1800, 1000)), "image/png")
+        result = images.shrink(_screenshot((2000, 1100)), "image/png")
         self.assertIn(result["media_type"], {"image/png", "image/jpeg"})
-        self.assertLess(len(result["data"]), len(_screenshot((1800, 1000))))
+        self.assertLess(len(result["data"]), len(_screenshot((2000, 1100))))
 
     def test_unknown_format_is_forwarded(self) -> None:
         self.assertIsNone(images.shrink(b"\x00" * 64, "image/png"))

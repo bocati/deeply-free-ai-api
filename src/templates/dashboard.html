@@ -13,7 +13,7 @@
       <span class="header-art" aria-hidden="true"></span>
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">
-          <img class="brand-gif" src="{{ url_for('static', filename='icon/dashboard_icon.gif') }}" alt="" onerror="this.style.display='none'" />
+          <img class="brand-gif" src="{{ url_for('static', filename='icon/dashboard_icon.webp') }}" alt="" onerror="this.style.display='none'" />
         </span>
         <div class="brand-copy">
           <div class="brand-heading">
@@ -68,7 +68,7 @@
         <input type="password" name="api_key" placeholder="API key" required />
         <button type="submit">Add Key</button>
       </form>
-      <p class="hint">Keys are stored locally in the workspace database and tried in ascending ID order. Keys are masked in this view.</p>
+      <p class="hint">Keys are stored locally in the workspace database and tried in ascending ID order. Keys are shown in full so you can copy them; both buttons work per row.</p>
     </section>
 
     <section class="card">
@@ -105,9 +105,12 @@
             <td>{{ k.label }}</td>
             <td>
               <div class="key-cell">
-                <code class="key-value blurred" data-full="{{ k.api_key }}">{{ k.api_key }}</code>
-                <button type="button" class="icon-btn toggle-key-btn" aria-label="Show key" title="Show key">
-                  <img class="toggle-key-icon" src="{{ url_for('static', filename='icons/eye-svgrepo-com.svg') }}" alt="" aria-hidden="true" />
+                <code class="key-value" data-full="{{ k.api_key }}">{{ k.api_key }}</code>
+                <button type="button" class="icon-btn copy-key-btn" aria-label="Copy key" title="Copy key">
+                  <img class="copy-key-icon" src="{{ url_for('static', filename='icons/copy-svgrepo-com.svg') }}" alt="" aria-hidden="true" />
+                </button>
+                <button type="button" class="icon-btn toggle-key-btn" aria-label="Hide key" title="Hide key">
+                  <img class="toggle-key-icon" src="{{ url_for('static', filename='icons/eye-slash-svgrepo-com.svg') }}" alt="" aria-hidden="true" />
                 </button>
               </div>
             </td>
@@ -151,35 +154,35 @@
           <li class="step">
             <p>Go to <a href="https://www.deepai.org" target="_blank" rel="noopener noreferrer">deepai.org</a> and click the <strong>Login</strong> button in the top-right corner.</p>
             <figure class="shot">
-              <img src="{{ url_for('static', filename='assets/api_key_instructions/login.png') }}" loading="lazy" onerror="this.style.display='none'" />
-              <!-- <figcaption>Login button <code>login.png</code></figcaption> -->
+              <img src="{{ url_for('static', filename='assets/api_key_instructions/login.webp') }}" loading="lazy" onerror="this.style.display='none'" />
+              <!-- <figcaption>Login button <code>login.webp</code></figcaption> -->
             </figure>
           </li>
           <li class="step">
             <p>Sign-up with a <strong>Google (Gmail) account</strong>. This part matters: a key from any other sign-up method will not work. Apple sign-up may work, but it is untested.</p>
             <figure class="shot">
-              <img src="{{ url_for('static', filename='assets/api_key_instructions/sign-up.png') }}" loading="lazy" onerror="this.style.display='none'" />
+              <img src="{{ url_for('static', filename='assets/api_key_instructions/sign-up.webp') }}" loading="lazy" onerror="this.style.display='none'" />
             </figure>
             <p class="warn-note"><span class="warn-icon" aria-hidden="true">⚠️</span><span><strong>Important:</strong> sign up with the <strong>Google</strong> or <strong>Apple</strong> button. The email form under “Or signup with email” will not produce a working key.</span></p>
           </li>
           <li class="step">
             <p>Click the person icon in the top-right corner, then choose <strong>Dashboard</strong>.</p>
             <figure class="shot">
-              <img src="{{ url_for('static', filename='assets/api_key_instructions/dashboard.png') }}" loading="lazy" onerror="this.style.display='none'" />
-              <!-- <figcaption>Account menu <code>dashboard.png</code></figcaption> -->
+              <img src="{{ url_for('static', filename='assets/api_key_instructions/dashboard.webp') }}" loading="lazy" onerror="this.style.display='none'" />
+              <!-- <figcaption>Account menu <code>dashboard.webp</code></figcaption> -->
             </figure>
           </li>
           <li class="step">
             <p>In the dashboard, click the copy button beside <strong>My API Key</strong>. Your key is now on the clipboard.</p>
             <figure class="shot">
-              <img src="{{ url_for('static', filename='assets/api_key_instructions/copy-key.png') }}" loading="lazy" onerror="this.style.display='none'" />
-              <!-- <figcaption>Copy button <code>copy-key.png</code></figcaption> -->
+              <img src="{{ url_for('static', filename='assets/api_key_instructions/copy-key.webp') }}" loading="lazy" onerror="this.style.display='none'" />
+              <!-- <figcaption>Copy button <code>copy-key.webp</code></figcaption> -->
             </figure>
           </li>
           <li class="step">
             <p>Paste the key into <strong>Add API Key</strong> at the top of this page, and you are ready to steal from Dario!</p>
             <figure class="shot">
-              <img src="{{ url_for('static', filename='assets/api_key_instructions/dario_sad.png') }}" loading="lazy" onerror="this.style.display='none'" />
+              <img src="{{ url_for('static', filename='assets/api_key_instructions/dario_sad.webp') }}" loading="lazy" onerror="this.style.display='none'" />
               <figcaption>dario when you dont spend thousands of dollars on tokens</figcaption>
             </figure>
           </li>
@@ -189,7 +192,7 @@
           <li class="step">
             <p>Enjoy the slop and spending <strong>weeks</strong> configuring your slop harness!</p>
             <figure class="shot">
-              <img src="{{ url_for('static', filename='assets/api_key_instructions/enjoy.gif') }}" loading="lazy" onerror="this.style.display='none'" />
+              <img src="{{ url_for('static', filename='assets/api_key_instructions/enjoy.webp') }}" loading="lazy" onerror="this.style.display='none'" />
               <figcaption>you in a few days</figcaption>
             </figure>
           </li>

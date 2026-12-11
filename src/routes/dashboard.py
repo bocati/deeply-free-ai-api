@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import hmac
 import json
 import re
 from typing import List
@@ -10,6 +11,7 @@ from flask import (
     Response,
     current_app,
     jsonify,
+    make_response,
     redirect,
     render_template,
     request,
@@ -23,15 +25,31 @@ from src.proxy.credits import fetch_key_theos_credits
 
 dashboard_bp = Blueprint("dashboard", __name__)
 
+# An imported key file is a text list; 4 MiB holds tens of thousands of keys.
+MAX_IMPORT_BYTES = 4 * 1024 * 1024
+
+# Remembers a validated `?token=` for the browser session. HttpOnly so a page script
+# cannot read it, SameSite=Strict so another origin cannot drive the admin routes.
+_TOKEN_COOKIE = "dashboard_token"
+
 
 def _check_dashboard_auth() -> bool:
-    token = current_app.config["SETTINGS"].dashboard_token
+    settings = current_app.config.get("SETTINGS")
+    token = getattr(settings, "dashboard_token", None)
     if not token:
         return True
-    provided = request.headers.get("X-Dashboard-Token") or request.args.get("token")
+    provided = (
+        request.headers.get("X-Dashboard-Token")
+        or request.args.get("token")
+        # Set by a successful `?token=` load, so the dashboard's own fetches and
+        # form posts keep working without putting the token in every URL.
+        or request.cookies.get(_TOKEN_COOKIE)
+    )
     if not provided and request.form:
         provided = request.form.get("dashboard_token")
-    return provided == token
+    if not provided:
+        return False
+    return hmac.compare_digest(str(provided), str(token))
 
 
 def require_dashboard_auth(view):
@@ -153,7 +171,9 @@ def index():
         {
             "id": k.id,
             "label": k.label or "",
-            "masked_key": mask_key(k.api_key),
+            # The full key, because the row is where a user copies it from. The
+            # dashboard is loopback-only by default and token-gated when exposed;
+            # the JSON list stays masked so a scrape of that endpoint is not a dump.
             "api_key": k.api_key,
             "enabled": bool(k.enabled),
             "session": client_session.session_summary(k.api_key),
@@ -167,20 +187,35 @@ def index():
     awakener = current_app.config.get("AWAKENER")
     awaken_state = awakener.state() if awakener is not None else None
     seconds_left = (awaken_state or {}).get("seconds_left")
-    return render_template(
-        "dashboard.html",
-        keys=view_keys,
-        awaken=awaken_state,
-        awaken_clock=_awaken_clock(seconds_left, awakener, awaken_state),
-        awaken_summary="",
-        awaken_detail=_awaken_detail(awaken_state),
-        product_name="Deeply free AI API",
-        proxy_base_url=proxy_base,
-        import_added=request.args.get("import_added", type=int),
-        import_duplicates=request.args.get("import_duplicates", type=int),
-        import_invalid=request.args.get("import_invalid", type=int),
-        import_error=request.args.get("import_error"),
+    response = make_response(
+        render_template(
+            "dashboard.html",
+            keys=view_keys,
+            awaken=awaken_state,
+            awaken_clock=_awaken_clock(seconds_left, awakener, awaken_state),
+            awaken_summary="",
+            awaken_detail=_awaken_detail(awaken_state),
+            product_name="Deeply free AI API",
+            proxy_base_url=proxy_base,
+            import_added=request.args.get("import_added", type=int),
+            import_duplicates=request.args.get("import_duplicates", type=int),
+            import_invalid=request.args.get("import_invalid", type=int),
+            import_error=request.args.get("import_error"),
+        )
     )
+    token = settings.dashboard_token
+    if token and request.args.get("token"):
+        # The query token was just validated; keep it for this browser session so the
+        # dashboard's own fetches do not each need it in the URL.
+        response.set_cookie(
+            _TOKEN_COOKIE,
+            token,
+            httponly=True,
+            samesite="Strict",
+            max_age=12 * 3600,
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @dashboard_bp.route("/admin/api/keys", methods=["GET"])
@@ -195,7 +230,6 @@ def api_list_keys():
                     "id": k.id,
                     "label": k.label,
                     "masked_key": mask_key(k.api_key),
-                    "api_key": k.api_key,
                     "enabled": bool(k.enabled),
                 }
                 for k in keys
@@ -236,8 +270,14 @@ def api_import_keys():
         return redirect(url_for("dashboard.index", import_error="no_file"))
 
     label = (request.form.get("label") or "").strip() or None
+    # A key file is a small list; refuse an oversized one before buffering it.
+    declared = getattr(upload, "content_length", None)
+    if declared is not None and declared > MAX_IMPORT_BYTES:
+        return jsonify({"error": "keys_file is too large"}), 413
     try:
-        raw = upload.read()
+        raw = upload.read(MAX_IMPORT_BYTES + 1)
+        if len(raw) > MAX_IMPORT_BYTES:
+            return jsonify({"error": "keys_file is too large"}), 413
         parsed = _parse_keys_from_file_content(upload.filename, raw)
     except Exception:
         if request.is_json:

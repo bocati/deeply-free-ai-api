@@ -31,9 +31,11 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from src.atomic import atomic_write_text
+
 log = logging.getLogger(__name__)
 
-CACHE_FILE = Path("data") / "reasoning_cache.json"
+CACHE_FILE = Path(__file__).resolve().parents[2] / "data" / "reasoning_cache.json"
 MAX_ENTRIES = 512
 MAX_TEXT_CHARS = 16_000
 # The lane only needs a non-empty string to stay on its reasoning path. A single space
@@ -143,22 +145,26 @@ def _save(force: bool = False) -> None:
     now = time.monotonic()
     # The snapshot and the write share one lock, so a newer entry cannot be overwritten
     # by a snapshot taken just before it was added.
-    with _SAVE_LOCK:
+    if not _SAVE_LOCK.acquire(blocking=False):
+        # Another thread is already writing this snapshot; the next turn saves again.
+        return
+    try:
         with _LOCK:
             if not _DIRTY:
                 return
             if not force and (now - _LAST_SAVE) < _SAVE_INTERVAL_SECONDS:
                 return
-            snapshot = json.dumps({"entries": dict(_CACHE)}, ensure_ascii=False)
+            # Copy under the lock, serialise outside it: a 500 KB dump held the
+            # request path's lock for the whole encode.
+            entries = list(_CACHE.items())
             _DIRTY = False
             _LAST_SAVE = now
-        try:
-            CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-            tmp = CACHE_FILE.with_name(CACHE_FILE.name + ".tmp")
-            tmp.write_text(snapshot, encoding="utf-8")
-            os.replace(tmp, CACHE_FILE)
-        except OSError:
-            log.info("Could not persist the reasoning replay cache to %s", CACHE_FILE)
+        snapshot = json.dumps({"entries": dict(entries)}, ensure_ascii=False)
+        atomic_write_text(CACHE_FILE, snapshot)
+    except OSError:
+        log.info("Could not persist the reasoning replay cache to %s", CACHE_FILE)
+    finally:
+        _SAVE_LOCK.release()
 
 
 def remember(model: str, message: Dict[str, Any], text: str) -> bool:

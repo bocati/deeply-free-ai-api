@@ -10,7 +10,8 @@ import httpx
 from flask import Blueprint, Response, current_app, jsonify, request
 
 from src.proxy.deepai_headers import build_upstream_headers
-from src.proxy.upstream import HOP_BY_HOP, proxy_request
+from src.proxy import upstream
+from src.proxy.upstream import proxy_request
 
 log = logging.getLogger(__name__)
 
@@ -18,6 +19,11 @@ proxy_bp = Blueprint("proxy", __name__)
 
 # Dynamic models cache (updated from upstream when available)
 _MODELS_LOCK = threading.Lock()
+# One fetcher at a time; the rest wait for it rather than sweeping the whole pool too.
+_MODELS_FETCH_LOCK = threading.Lock()
+_MODELS_FETCH_WAIT_SECONDS = 20.0
+# How long a failed models fetch is remembered before the pool is swept again.
+_MODELS_ERROR_TTL_SECONDS = 10.0
 _MODELS_CACHE: Dict[str, Any] = {
     "payload": None,     # upstream payload with minimal OpenAI-compat edits
     "fetched_at": 0.0,
@@ -95,8 +101,10 @@ def _fetch_upstream_models(settings, repo) -> Tuple[Optional[Dict[str, Any]], Op
     if not keys:
         return None, {"error": {"message": "No enabled API keys configured", "type": "no_keys", "code": "no_keys"}}, 503, None
 
-    timeout = httpx.Timeout(connect=5.0, read=15.0, write=5.0, pool=5.0)
-    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+    # The shared keep-alive client already exists for chat; a fresh client here paid a
+    # full TCP+TLS handshake on every cold fetch.
+    client = upstream._shared_client()
+    if True:
         for record in keys:
             headers = build_upstream_headers(
                 settings.upstream.static_headers, record.api_key, lane=settings.lane_version
@@ -152,15 +160,43 @@ def _get_models_payload(settings, repo, force_refresh: bool = False) -> Tuple[Di
     if not force_refresh and fresh and cached is not None:
         return cached, 200
 
-    fetched, err_body, status, _endpoint_url = _fetch_upstream_models(settings, repo)
-    if fetched is not None:
+    # A failed fetch is remembered briefly: an upstream outage must not turn every
+    # request into another full pool sweep and another connect timeout.
+    if not force_refresh:
         with _MODELS_LOCK:
-            _MODELS_CACHE["payload"] = fetched
-            _MODELS_CACHE["fetched_at"] = time.time()
-            _MODELS_CACHE["source"] = "upstream"
-        return fetched, 200
+            failed_at = float(_MODELS_CACHE.get("failed_at") or 0.0)
+            error = _MODELS_CACHE.get("error")
+            if error is not None and (now - failed_at) < _MODELS_ERROR_TTL_SECONDS:
+                return error, 502
 
-    return (err_body or {"error": {"message": "Failed to fetch models", "type": "upstream_error", "code": "fetch_failed"}}), (status or 502)
+    # Only one request fetches at a time; the others wait and reuse its result.
+    if not _MODELS_FETCH_LOCK.acquire(timeout=_MODELS_FETCH_WAIT_SECONDS):
+        return (
+            {"error": {"message": "Models are being refreshed", "type": "upstream_error", "code": "refresh_in_progress"}},
+            503,
+        )
+    try:
+        # Another thread may have filled the cache while this one waited.
+        with _MODELS_LOCK:
+            cached = _MODELS_CACHE.get("payload")
+            fetched_at = float(_MODELS_CACHE.get("fetched_at") or 0.0)
+            if not force_refresh and cached is not None and (time.time() - fetched_at) < _MODELS_TTL_SECONDS:
+                return cached, 200
+        fetched, err_body, status, _endpoint_url = _fetch_upstream_models(settings, repo)
+        if fetched is not None:
+            with _MODELS_LOCK:
+                _MODELS_CACHE["payload"] = fetched
+                _MODELS_CACHE["fetched_at"] = time.time()
+                _MODELS_CACHE["source"] = "upstream"
+            return fetched, 200
+        # A failed fetch is remembered briefly, so an upstream outage does not turn
+        # every request into another pool sweep and another 5 s connect timeout.
+        with _MODELS_LOCK:
+            _MODELS_CACHE["error"] = err_body
+            _MODELS_CACHE["failed_at"] = time.time()
+        return (err_body or {"error": {"message": "Failed to fetch models", "type": "upstream_error", "code": "fetch_failed"}}), (status or 502)
+    finally:
+        _MODELS_FETCH_LOCK.release()
 
 
 

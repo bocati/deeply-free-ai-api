@@ -44,7 +44,7 @@ from src.proxy.deepai_headers import build_upstream_headers, deepai_instance_id
 
 log = logging.getLogger(__name__)
 
-SESSION_STORE_FILE = Path("data") / "key_sessions.json"
+SESSION_STORE_FILE = Path(__file__).resolve().parents[2] / "data" / "key_sessions.json"
 
 # A nonce is valid for 600 s upstream; the desktop client refreshes at *half* the
 # lifetime (`markAge() < checkIn.seconds * 1000 / 2` in its own account loop), which keeps
@@ -252,14 +252,31 @@ def nonce_for(settings: Settings, api_key: str) -> Optional[str]:
         return _check_in_locked(settings, api_key)
 
 
-def proof_for(settings: Settings, api_key: str, body: bytes) -> Optional[str]:
-    """`X-DeepAI-Code-Proof` for one exact request body, or None when unattested."""
+# Failed handshakes are remembered briefly: without this, a key whose lane refuses
+# the chain re-ran all seven calls inside every turn, serialising the pool.
+_ESTABLISH_RETRY_AT: Dict[str, float] = {}
+_ESTABLISH_RETRY_SECONDS = 120.0
+
+
+def body_digest(body: bytes) -> str:
+    """sha256 of the exact request body the proof signs; compute once per request."""
+    return hashlib.sha256(body).hexdigest()
+
+
+def proof_for(
+    settings: Settings, api_key: str, body: bytes = b"", *, digest: Optional[str] = None
+) -> Optional[str]:
+    """`X-DeepAI-Code-Proof` for one exact request body, or None when unattested.
+
+    Pass `digest` when the caller already hashed the body, so a rotation pass over
+    N keys hashes it once instead of N times.
+    """
     if not attest.available():
         return None
     nonce = nonce_for(settings, api_key)
     if not nonce:
         return None
-    return attest.tag_for({"n": nonce, "b": hashlib.sha256(body).hexdigest()})
+    return attest.tag_for({"n": nonce, "b": digest or body_digest(body)})
 
 
 def _account_urls(settings: Settings) -> Tuple[Tuple[str, str], ...]:
@@ -345,22 +362,38 @@ def ensure_established(settings: Settings, api_key: str) -> bool:
     digest = _entry_key(api_key)
     with _LOCK:
         at = _ESTABLISHED.get(digest)
+        retry_at = _ESTABLISH_RETRY_AT.get(digest, 0.0)
     if at is not None and (time.monotonic() - at) < ESTABLISH_TTL_SECONDS:
         return True
+    if retry_at > time.monotonic():
+        # A failed handshake is remembered: without this, every turn for a key whose
+        # lane refuses the chain re-ran all seven calls inside the request.
+        return False
     with _session_lock(api_key):
         with _LOCK:
             at = _ESTABLISHED.get(digest)
+            retry_at = _ESTABLISH_RETRY_AT.get(digest, 0.0)
         if at is not None and (time.monotonic() - at) < ESTABLISH_TTL_SECONDS:
             return True
+        if retry_at > time.monotonic():
+            return False
         try:
             report = establish(settings, api_key)
         except Exception as exc:  # a bootstrap must never fail a turn
-            log.info("Desktop session bootstrap failed for key %s: %s", api_key[:8], type(exc).__name__)
+            with _LOCK:
+                _ESTABLISH_RETRY_AT[digest] = time.monotonic() + _ESTABLISH_RETRY_SECONDS
+            log.info(
+                "Desktop session bootstrap failed for key %s: %s",
+                digest[:8],
+                type(exc).__name__,
+            )
             return False
         if not report.get("ok"):
+            with _LOCK:
+                _ESTABLISH_RETRY_AT[digest] = time.monotonic() + _ESTABLISH_RETRY_SECONDS
             log.info(
                 "Desktop session bootstrap for key %s left the key unattested (%s)",
-                api_key[:8],
+                digest[:8],
                 report.get("reason") or "handshake incomplete",
             )
             return False
@@ -745,6 +778,21 @@ def session_summary(api_key: str) -> Dict[str, Any]:
         "check_ins": chain or entry.get("check_ins") or 0,
         "attested": attest.available(),
     }
+
+
+def forget(api_key: str) -> None:
+    """Drop every in-memory and persisted trace of one key (called when it is deleted)."""
+    global _STORE
+    digest = _entry_key(api_key)
+    with _LOCK:
+        _SESSIONS.pop(api_key, None)
+        _SESSION_LOCKS.pop(api_key, None)
+        _ESTABLISHED.pop(digest, None)
+        _ESTABLISH_RETRY_AT.pop(digest, None)
+        _REASONING_PROBE_RETRY_AT.pop(digest, None)
+    store = _load_store()
+    if store.pop(digest, None) is not None:
+        _save_store()
 
 
 def clear() -> None:

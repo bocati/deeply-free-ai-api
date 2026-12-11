@@ -9,6 +9,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Anchor every relative state path to the project, not to the caller's cwd.
+ROOT = Path(__file__).resolve().parents[1]
+
 PRODUCT_NAME = "Deeply free AI API"
 
 # Built-in upstream settings, used when models.json is absent. deepaicode only.
@@ -28,21 +31,26 @@ DEFAULT_LANE_VERSION = "9"
 # because one oversized image costs the whole request on some providers.
 DEFAULT_REQUEST_IMAGE_MAX_BYTES = 1024 * 1024
 DEFAULT_REQUEST_IMAGES_TOTAL_BYTES = 20 * 1024 * 1024
-DEFAULT_REQUEST_IMAGE_MAX_COUNT = 50
+DEFAULT_REQUEST_IMAGE_MAX_COUNT = 20
 
-# The lane's own image budget: prompt tokens grow with pixel area up to a plateau of
-# roughly 1.6 MP and stop there (upstream measurement; unverified offline), so a larger image costs
-# upload time without reaching the model. Images are scaled to this budget instead of
-# being dropped; `detail: "low"` asks for a cheaper half-megapixel copy.
-DEFAULT_REQUEST_IMAGE_MAX_PIXELS = 1_600_000
-DEFAULT_REQUEST_IMAGE_LOW_DETAIL_PIXELS = 250_000
+# The lane's own image budget: prompt tokens grow with pixel area up to a plateau and
+# stop there, so a larger image costs upload time without reaching the model. The
+# plateau is arithmetic from the desktop client's tokeniser, which is shipped in the
+# app bundle (`@deepseek-ai/dsh-ptc-runtime-node`): PATCH_SIZE 14, DOWNSAMPLE_RATIO 3,
+# MAX_IMAGE_TOKENS 1024 — so 1024 tokens x (14*3)^2 px = 1_806_336 px. Images are
+# scaled to this budget instead of being dropped; `detail: "low"` asks for the
+# 512x512 copy (262_144 px) the client itself uses for the cheap path.
+DEFAULT_REQUEST_IMAGE_MAX_PIXELS = 1024 * (14 * 3) ** 2
+DEFAULT_REQUEST_IMAGE_LOW_DETAIL_PIXELS = 512 * 512
 # An agent re-sends the whole conversation every turn, images included, and the lane
 # charges each copy. Only the newest image is what the turn is about, so older copies
 # are kept at the cheap budget (0 keeps every image at full size).
-DEFAULT_REQUEST_IMAGE_HISTORY_PIXELS = 250_000
+DEFAULT_REQUEST_IMAGE_HISTORY_PIXELS = 512 * 512
 
-# Extracted file text is inlined into the prompt, so it is capped too.
-DEFAULT_FILE_TEXT_MAX_CHARS = 200_000
+# Extracted file text is inlined into the prompt, so it is capped too. The desktop
+# client caps one turn's provider input at 120_000 chars
+# (`PROVIDER_SEND_TURN_MAX_INPUT_CHARS`), which is the useful upper bound here.
+DEFAULT_FILE_TEXT_MAX_CHARS = 120_000
 
 # Prepended to attested chat requests whose client sent no system message: the lane
 # sends reasoning text only with one, and image turns are refused without it.
@@ -95,14 +103,20 @@ class UpstreamConfig:
 
 @dataclass
 class Settings:
-    turso_database_url: str
-    turso_auth_token: Optional[str]
+    db_path: Path
     host: str
     port: int
     debug: bool
     models_json_path: Path
     dashboard_token: Optional[str]
     upstream: UpstreamConfig
+    # Waitress worker threads. Every SSE turn holds one for its whole duration, so this
+    # is the concurrency ceiling for simultaneous streams, not a CPU thread count.
+    worker_threads: int = 16
+    # Hard ceiling for any request body; keeps one POST from exhausting memory.
+    max_request_bytes: int = 96 * 1024 * 1024
+    # Attachments older than this are swept; 0 keeps them forever.
+    attachment_ttl_seconds: int = 7 * 24 * 3600
     # How long the proxy may absorb upstream 409 session_busy capacity waits
     # (Retry-After polling) before handing the busy response back to the client.
     upstream_busy_max_wait_seconds: float = 120.0
@@ -147,7 +161,7 @@ class Settings:
     # Print the reasoning text the upstream returned (the response is unaffected).
     # Useful to confirm that an attested turn really carried reasoning; set
     # LOG_REASONING=false to keep it out of the server log.
-    log_reasoning: bool = True
+    log_reasoning: bool = False
     reasoning_log_max_chars: int = 4000
     # Reasoning text is account-bound: only a key the lane knows as the desktop app
     # publishes it. Route a reasoning turn to the keys measured to publish text first,
@@ -235,7 +249,7 @@ def _env_bool(name: str, default: bool) -> bool:
 def load_settings() -> Settings:
     models_path = Path(os.getenv("MODELS_JSON_PATH", "models.json"))
     if not models_path.is_absolute():
-        models_path = Path.cwd() / models_path
+        models_path = ROOT / models_path
     replay_models = DEFAULT_REASONING_REPLAY_MODELS
     if models_path.exists():
         upstream, _raw, replay_models = _load_models_json(models_path)
@@ -254,18 +268,20 @@ def load_settings() -> Settings:
 
     lane_version = (os.getenv("DEEPAI_LANE_VERSION") or DEFAULT_LANE_VERSION).strip() or DEFAULT_LANE_VERSION
 
-    # Hard-use local workspace database (ignore .env Turso URL/token placeholders)
-    db_file = (Path.cwd() / "data" / "deeply_free_ai_api.db").resolve()
-    db_file.parent.mkdir(parents=True, exist_ok=True)
-    turso_url = f"file:{db_file.as_posix()}"
-    turso_token = None
+    # State lives under the repository root, keyed off this file, so the server
+    # behaves the same whichever directory it is started from (`.env` is already
+    # resolved that way by python-dotenv).
+    data_dir = ROOT / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_file = data_dir / "deeply_free_ai_api.db"
 
-    attachments_dir = (Path.cwd() / "data" / "files").resolve()
+    attachments_dir = data_dir / "files"
     attachments_dir.mkdir(parents=True, exist_ok=True)
 
     return Settings(
-        turso_database_url=turso_url,
-        turso_auth_token=turso_token,
+        db_path=db_file,
+        max_request_bytes=_env_int("MAX_REQUEST_BYTES", 96 * 1024 * 1024, minimum=1024),
+        attachment_ttl_seconds=_env_int("ATTACHMENT_TTL_SECONDS", 7 * 24 * 3600, minimum=0),
         host=host,
         port=port,
         debug=os.getenv("DEBUG", "false").lower() in {"1", "true", "yes", "on"},
@@ -313,9 +329,10 @@ def load_settings() -> Settings:
         vision_refresh_seconds=_env_int("VISION_REFRESH_SECONDS", 86400, minimum=0),
         attachments_dir=attachments_dir,
         replay_reasoning_models=replay_models,
-        log_reasoning=_env_bool("LOG_REASONING", True),
+        log_reasoning=_env_bool("LOG_REASONING", False),
         reasoning_log_max_chars=_env_int("REASONING_LOG_MAX_CHARS", 4000, minimum=0),
         reasoning_replay_cache=_env_bool("REASONING_REPLAY_CACHE", True),
         reasoning_key_routing=_env_bool("REASONING_KEY_ROUTING", True),
         reasoning_session_bootstrap=_env_bool("REASONING_SESSION_BOOTSTRAP", True),
+        worker_threads=_env_int("WAITRESS_THREADS", 16, minimum=1),
     )

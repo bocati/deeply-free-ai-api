@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
 from flask import Flask
 
 from src.config import PRODUCT_NAME, load_settings
-from src.db.turso import TursoDB
+from src.db.sqlite import Database
 from src.files.store import FileStore
 from src.keys.profiles import ProfileStore
 from src.keys.repository import KeyRepository
@@ -62,8 +62,12 @@ def create_app() -> Flask:
     app = Flask(__name__, template_folder=template_dir, static_folder=static_dir)
     app.config["SETTINGS"] = settings
     app.config["JSON_SORT_KEYS"] = False
+    # One cap for every request body, so a single POST cannot buffer the machine out
+    # of memory on the 16 Waitress threads. Uploads and chat bodies share it; the
+    # per-file routes check their own (lower) limits first.
+    app.config["MAX_CONTENT_LENGTH"] = settings.max_request_bytes
 
-    db = TursoDB(settings.turso_database_url, settings.turso_auth_token)
+    db = Database(settings.db_path)
     db.connect()
     repo = KeyRepository(db)
     app.config["DB"] = db
@@ -80,6 +84,17 @@ def create_app() -> Flask:
         repo.normalize_ids()
     except Exception:
         app.logger.exception("Could not normalise stored api key ids")
+
+    # One sweep at boot: attachments are never referenced again once their
+    # conversation is over, and nothing else deletes them.
+    store = app.config.get("FILE_STORE")
+    if store is not None and settings.attachment_ttl_seconds:
+        try:
+            swept = store.prune(settings.attachment_ttl_seconds)
+            if swept:
+                app.logger.info("Swept %s expired attachment(s)", swept)
+        except OSError:
+            app.logger.exception("Attachment sweep failed")
 
     # Awakening: every pooled key boots under its own persisted device identity, on a
     # repeating timer that starts with the server (see src/proxy/awaken.py).
@@ -130,6 +145,24 @@ def create_app() -> Flask:
     return app
 
 
+def _warn_exposed_dashboard(app, settings) -> None:
+    """Say once, at startup, that a tokenless dashboard is reachable off-box."""
+    # A dashboard with no token is open to anyone who can reach the port. That is a
+    # deliberate default for a laptop; it is a warning when the socket is not loopback.
+    if settings.dashboard_token is None and not _is_loopback(settings.host):
+        app.logger.warning(
+            "Dashboard has no DASHBOARD_TOKEN and is bound to %s: anyone who can reach "
+            "this port can add, read (masked) and delete keys. Set DASHBOARD_TOKEN before "
+            "exposing it.",
+            settings.host,
+        )
+
+
+def _is_loopback(host: str) -> bool:
+    bare = (host or "").strip("[]").lower()
+    return bare in {"localhost", "::1"} or bare.startswith("127.")
+
+
 def _free_port(host: str) -> int:
     """Resolve PORT=0 to a concrete free port so the bound address can be logged."""
     import socket as _socket
@@ -143,17 +176,15 @@ def main() -> None:
     app = create_app()
     settings = app.config["SETTINGS"]
     host = settings.host
-    port = settings.port or _free_port(host)
-    # Publish the bound port so the dashboard shows the URL clients must use.
-    app.config["BOUND_PORT"] = port
-
-    chat_url = f"http://{host}:{port}/v1/chat/completions"
 
     # Production mode: a real WSGI server, never Flask's dev server, debugger or
     # auto-reloader (the reloader also runs the app twice and can drop streams).
     try:
         from waitress import create_server
     except ImportError:  # pragma: no cover - fallback when waitress is absent
+        port = settings.port or _free_port(host)
+        app.config["BOUND_PORT"] = port
+        chat_url = f"http://{host}:{port}/v1/chat/completions"
         app.logger.warning(
             "waitress not installed; using the Flask server without debug/reload (install waitress "
             "for production serving)"
@@ -163,10 +194,18 @@ def main() -> None:
         app.run(host=host, port=port, debug=False, use_reloader=False, threaded=True)
         return
 
-    app.logger.info("Serving with waitress (production mode), threads=16")
+    # Bind `PORT` directly (0 means "any free port") and read the port the socket
+    # actually got. Probing for a free port first and binding later leaves a window
+    # in which another process can take it, which fails startup.
+    _warn_exposed_dashboard(app, settings)
+    threads = max(1, int(settings.worker_threads))
+    app.logger.info("Serving with waitress (production mode), threads=%s", threads)
+    server = create_server(app, host=host, port=settings.port or 0, threads=threads)
+    port = server.effective_port
+    # Publish the bound port so the dashboard shows the URL clients must use.
+    app.config["BOUND_PORT"] = port
+    chat_url = f"http://{host}:{port}/v1/chat/completions"
     print(f"Running on http://{host}:{port}", flush=True)
-    # Bind first, then announce readiness: the line means a client can connect now.
-    server = create_server(app, host=host, port=port, threads=16)
     app.logger.info("Chat completions API ready at %s", chat_url)
     print(f"Chat completions API ready at {chat_url}", flush=True)
     awakener = app.config.get("AWAKENER")
@@ -188,6 +227,11 @@ def main() -> None:
         server.close()
         upstream.close_shared_client()
         session.close_http()
+        # Checkpoint and release the database file; without this Windows keeps it
+        # locked and the WAL sidecars are left behind.
+        db = app.config.get("DB")
+        if db is not None:
+            db.close()
         # The attest helper ignores stdin EOF; stop it so a restart leaves no orphan.
         attest.reset()
 

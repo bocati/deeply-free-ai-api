@@ -365,7 +365,9 @@ def boot_key(
             balance=outcome.balance if outcome.balance != "-" else "",
             refresh_at=outcome.refresh_at,
         )
-    profiles.record_boot(api_key, record, grant)
+    # Batched: `awaken_pool` persists the store once after the pass, instead of
+    # rewriting the whole file for every key.
+    profiles.record_boot(api_key, record, grant, save=False)
     return outcome
 
 
@@ -421,13 +423,15 @@ def awaken_pool(
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="awaken") as pool:
         futures = []
         for index, (record_id, api_key) in enumerate(keys):
-            if index > 0 and delay_ms > 0:
-                time.sleep(delay_ms / 1000.0)
+            # Submit immediately: the executor's worker count is the stagger. Sleeping
+            # here made a 100-key manual pass spend 25 s before submitting the last key.
             futures.append(pool.submit(work, index, record_id, api_key))
         for future in futures:
             outcome = future.result()
             outcomes.append(outcome)
 
+    if outcomes:
+        profiles.save()
     outcomes.sort(key=lambda row: row.index)
     booted = sum(1 for row in outcomes if row.booted)
     summary = {
@@ -493,7 +497,8 @@ class Awakener:
         self._last: Optional[Dict[str, Any]] = None
         self._running = False
         self._passes = 0
-        self._deadline_generation = 0
+        # The one deadline both the waiter and `reset_timer` use, in monotonic terms.
+        self._deadline_mono = 0.0
 
     # -- lifecycle ----------------------------------------------------------
     def start(self) -> None:
@@ -515,24 +520,36 @@ class Awakener:
 
     def reset_timer(self, seconds: Optional[float] = None) -> float:
         """Restart the countdown (used after a manual pass, so it does not double up)."""
+        delay = self._interval if seconds is None else max(0.0, seconds)
         with self._cond:
-            self._deadline_generation += 1
-            self._next_run_at = time.time() + (self._interval if seconds is None else max(0.0, seconds))
+            self._next_run_at = time.time() + delay
+            # The waiter re-reads this, so moving it really does move the next pass.
+            self._deadline_mono = time.monotonic() + delay
             self._cond.notify_all()
             return self._next_run_at
 
     def _loop(self) -> None:
-        """Boot, then wait one interval; a reset ends the wait early, a stop ends it now."""
+        """Boot once, then one pass per interval; a stop ends the wait immediately.
+
+        `reset_timer` describes the *next* pass, so a wait it ends early must not be
+        followed by another `awaken_now()`: that is what made a manual "awaken now"
+        run the whole pool twice.
+        """
         while not self._stop.is_set():
-            self.awaken_now()
+            try:
+                self.awaken_now()
+            except Exception:
+                # One bad pass (a DB error in the key provider, say) must not kill the
+                # only timer thread and leave the dashboard reporting a frozen pool.
+                log.exception("Awakening pass failed; the timer will try again")
             if self._stop.is_set():
                 return
             with self._cond:
                 self._next_run_at = time.time() + self._interval
-                generation = self._deadline_generation
-                deadline = time.monotonic() + self._interval
-                while not self._stop.is_set() and generation == self._deadline_generation:
-                    remaining = deadline - time.monotonic()
+                self._deadline_mono = time.monotonic() + self._interval
+                while not self._stop.is_set():
+                    # Re-read each wake: `reset_timer` moves the deadline under us.
+                    remaining = self._deadline_mono - time.monotonic()
                     if remaining <= 0:
                         break
                     self._cond.wait(remaining)

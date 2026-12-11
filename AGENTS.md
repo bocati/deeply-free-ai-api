@@ -3,7 +3,7 @@
 ## Project Overview
 
 **Deeply free AI API** is a single-process, OpenAI-compatible gateway in front of DeepAI Code
-(`https://api.deepai.org/deepai_code`). It keeps many upstream keys in a local libsql database,
+(`https://api.deepai.org/deepai_code`). It keeps many upstream keys in a local SQLite database,
 tries them in database order (`enabled = 1 ORDER BY id ASC`), absorbs capacity (`409 session_busy`)
 and quota (`403 …theos_insufficient`/`machine_bound`/`machine_required`) answers, rewrites chat
 bodies into the lane's vocabulary, and serves a Flask dashboard for keys, live `/theos` balances and
@@ -64,7 +64,7 @@ Verified behaviour worth knowing before you touch the loop:
 |---|---|
 | `src/main.py` | `create_app()` wiring, Waitress bind (`PORT=0` resolved), warm-up thread, shutdown |
 | `src/config.py` | `.env`/`models.json` → `Settings`; every tunable and default |
-| `src/db/turso.py` | libsql wrapper, schema, secure purge, contiguous id compaction |
+| `src/db/sqlite.py` | stdlib `sqlite3` wrapper: schema, `secure_delete` purge, contiguous id compaction |
 | `src/keys/repository.py`, `src/keys/profiles.py` | key CRUD/masking; per-key device identities |
 | `src/files/store.py` | `file-<24 hex>` uploads in `data/files/`, resolved by `file_id` |
 | `src/proxy/upstream.py` | rotation, cooldowns, capacity budget, streaming relay, 499 |
@@ -104,7 +104,7 @@ python -m venv .venv
 .venv/Scripts/python -m src.main                             # PORT=0 → ephemeral port
 
 # tests (the project's only quality gate)
-python -m unittest discover -s tests -v        # 222 tests, ~3.5 s
+python -m unittest discover -s tests -v        # 222 tests, ~3.5 s (20 skip without Pillow)
 python -m unittest tests.test_proxy_retries    # one module
 ```
 
@@ -191,7 +191,7 @@ preamble insertion, identity preservation when unchanged, audio→note, `file_id
 stripped client auth, 64-hex machine digest; model list normalisation, 30 s cache, `?refresh=1`,
 first-key-only defect; `404 model_not_found`; files CRUD and id shape; dashboard token auth (header,
 query, form) and open-by-default; DB schema, id compaction, secure delete (a plain `DELETE` *does*
-leave the key bytes in the file); all documented config defaults; no `MAX_CONTENT_LENGTH`; empty
+leave the key bytes in the file); all documented config defaults; empty
 `/v1/models` no-keys `503`; upstream timeouts `10/300/30/10`.
 
 Corrections to the removed record:

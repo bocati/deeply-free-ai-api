@@ -40,8 +40,7 @@ THEOS_INSUFFICIENT_BODY = {
 
 def make_settings(busy_budget: float = 120.0) -> Settings:
     return Settings(
-        turso_database_url="file::memory:",
-        turso_auth_token=None,
+        db_path=Path(":memory:"),
         host="127.0.0.1",
         port=8000,
         debug=False,
@@ -56,6 +55,8 @@ def make_settings(busy_budget: float = 120.0) -> Settings:
             models=[],
         ),
         upstream_busy_max_wait_seconds=busy_budget,
+        # These tests assert on the reasoning log, which is now off by default.
+        log_reasoning=True,
     )
 
 
@@ -483,6 +484,71 @@ class ReasoningLogTests(unittest.TestCase):
         self.assertNotIn("Reasoning text received", "\n".join(captured.output))
 
 
+class QuotaSkipIdentityTests(unittest.TestCase):
+    """A cooldown belongs to a credential, not to a row id that `remove_key`
+    renumbers. Keying it by id rested an innocent key and freed the cooling one."""
+
+    def setUp(self) -> None:
+        from src.db.sqlite import Database
+        from src.keys.repository import KeyRepository
+
+        self.addCleanup(upstream.clear_quota_skip_cache)
+        upstream.clear_quota_skip_cache()
+        self.db = Database(":memory:")
+        self.db.connect()
+        self.addCleanup(self.db.close)
+        self.repo = KeyRepository(self.db)
+        for i in range(1, 4):
+            self.repo.add_key(f"prefix-secret-{i}", f"k{i}")
+
+    def test_cooldown_follows_the_credential_across_id_compaction(self):
+        keys = self.repo.list_enabled_keys_in_order()
+        victim = keys[1]
+        upstream._set_key_skip_until(victim.api_key, time.time() + 3600)
+
+        # Deleting the first key renumbers the rest, so `victim` moves 2 -> 1.
+        self.repo.remove_key(keys[0].id)
+        after = self.repo.list_enabled_keys_in_order()
+        self.assertEqual([k.id for k in after], [1, 2])
+
+        self.assertIsNotNone(upstream._key_skip_until(victim.api_key))
+        innocent = after[1]  # now holds the id the victim used to have
+        self.assertIsNone(upstream._key_skip_until(innocent.api_key))
+        self.assertIsNone(upstream._key_skip_until(keys[0].api_key))
+
+
+class StreamTerminatorTests(unittest.TestCase):
+    """A complete stream must not be reported as truncated just because a chunk
+    boundary happened to split the `finish_reason` literal."""
+
+    FINISHED = (
+        b'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n'
+    )
+
+    def _relay(self, chunks):
+        return b"".join(
+            upstream._ensure_stream_terminator(iter(chunks), "text/event-stream")
+        )
+
+    def test_finish_reason_split_across_chunks_is_still_complete(self):
+        # Every split point inside the literal must still count as finished.
+        for cut in range(10, len(self.FINISHED) - 1):
+            out = self._relay([self.FINISHED[:cut], self.FINISHED[cut:]])
+            self.assertNotIn(
+                b"upstream_stream_error", out, f"split at {cut} looked truncated"
+            )
+            self.assertTrue(out.endswith(b"data: [DONE]\n\n"), f"split at {cut}")
+
+    def test_null_finish_reason_is_truncated(self):
+        chunk = b'data: {"choices":[{"delta":{},"finish_reason":null}]}\n\n'
+        out = self._relay([chunk])
+        self.assertIn(b'"finish_reason":"error"', out)
+
+    def test_terminator_is_not_duplicated(self):
+        out = self._relay([self.FINISHED, b"data: [DONE]\n\n"])
+        self.assertEqual(out.count(b"[DONE]"), 1)
+
+
 class ReasoningEffortTests(unittest.TestCase):
     def test_effort_is_forwarded_to_the_upstream_body(self):
         base = {
@@ -718,7 +784,7 @@ class RetryLoopTests(unittest.TestCase):
 
         # Force expiry of key 1 skip, then confirm it is probed again.
         with upstream._QUOTA_SKIP_LOCK:
-            upstream._QUOTA_SKIP_UNTIL[1] = 0.0
+            upstream._QUOTA_SKIP_UNTIL[make_keys(2)[0].api_key] = 0.0
         resp2, body2 = call_proxy(settings, repo, transport=transport)
         self.assertEqual(resp2.status_code, 200)
         self.assertEqual(json.loads(body2)["ok"], "after-expiry")
@@ -745,7 +811,7 @@ class RetryLoopTests(unittest.TestCase):
         resp, _ = call_proxy(make_settings(), FakeRepo(make_keys(2)), transport=transport)
         self.assertEqual(resp.status_code, 200)
 
-        skip_until = upstream._QUOTA_SKIP_UNTIL[1]
+        skip_until = upstream._QUOTA_SKIP_UNTIL[make_keys(2)[0].api_key]
         self.assertLessEqual(skip_until, before + upstream.QUOTA_SKIP_MAX_SECONDS + 5.0)
         self.assertGreaterEqual(skip_until, before)
 
@@ -796,13 +862,13 @@ class AllCoolingDownTests(unittest.TestCase):
         upstream.reset_forced_probe_timer()
         self.addCleanup(upstream.reset_forced_probe_timer)
         for key in make_keys(4):
-            upstream._set_key_skip_until(key.id, time.time() + 3600)
+            upstream._set_key_skip_until(key.api_key, time.time() + 3600)
         self.addCleanup(self._clear)
 
     @staticmethod
     def _clear() -> None:
         for key in make_keys(8):
-            upstream._clear_key_skip(key.id)
+            upstream._clear_key_skip(key.api_key)
 
     def _repo(self):
         return FakeRepo(make_keys(4))

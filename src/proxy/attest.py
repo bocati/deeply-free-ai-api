@@ -87,15 +87,28 @@ def _candidate_helpers() -> list[Path]:
     return candidates
 
 
-def find_helper() -> Path | None:
+# A missing helper is the normal install, and the scan walks every PATH entry, so
+# remember the answer. `reset()` clears it when the operator may have installed the app.
+_DISCOVERY_TTL_SECONDS = 60.0
+_discovered: tuple[float, Path | None] | None = None
+
+
+def find_helper(*, refresh: bool = False) -> Path | None:
     """Path to the desktop app's attest helper, or None when it is not installed."""
+    global _discovered
+    now = time.monotonic()
+    if not refresh and _discovered is not None and (now - _discovered[0]) < _DISCOVERY_TTL_SECONDS:
+        return _discovered[1]
+    found: Path | None = None
     for candidate in _candidate_helpers():
         try:
             if candidate.is_file():
-                return candidate
+                found = candidate
+                break
         except OSError:
             continue
-    return None
+    _discovered = (now, found)
+    return found
 
 
 def _looks_like_tag(line: str) -> bool:
@@ -113,7 +126,8 @@ class ProofMinter:
     def __init__(self, helper: Path | None = None) -> None:
         self._helper = helper
         self._process: subprocess.Popen | None = None
-        self._lines: "queue.Queue[str]" = queue.Queue()
+        # Bounded: a chatty helper must not grow this for the life of the process.
+        self._lines: "queue.Queue[str]" = queue.Queue(maxsize=64)
         # Re-entrant: `_pause` runs while `tag` already holds it.
         self._lock = threading.RLock()
         self._answered = False
@@ -161,7 +175,11 @@ class ProofMinter:
         def pump() -> None:
             assert process.stdout is not None
             for line in process.stdout:
-                lines.put(line.strip())
+                try:
+                    lines.put_nowait(line.strip())
+                except queue.Full:
+                    # Nobody is waiting (a paused or dead minter): drop, never block.
+                    continue
 
         threading.Thread(target=pump, name="attest-stdout", daemon=True).start()
         log.info("Attest helper started: %s", self._helper)

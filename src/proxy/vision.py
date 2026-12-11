@@ -109,11 +109,18 @@ def _tiny_png() -> bytes:
 _PROBE_DATA_URL = "data:image/png;base64," + base64.b64encode(_tiny_png()).decode()
 
 
-def body_has_images(body: bytes) -> bool:
-    """True when a normalized chat body still carries an image part."""
-    try:
-        payload = json.loads(body.decode("utf-8", errors="replace") or "{}")
-    except Exception:
+def body_has_images(body: bytes, payload: Optional[dict] = None) -> bool:
+    """True when a normalized chat body still carries an image part.
+
+    `payload` lets a caller that already parsed the body reuse its tree instead of
+    decoding the same bytes again.
+    """
+    if payload is None:
+        try:
+            payload = json.loads(body.decode("utf-8", errors="replace") or "{}")
+        except Exception:
+            return False
+    if not isinstance(payload, dict):
         return False
     messages = payload.get("messages")
     if not isinstance(messages, list):
@@ -135,10 +142,14 @@ def body_has_images(body: bytes) -> bool:
     return False
 
 
-def body_model(body: bytes) -> Optional[str]:
-    try:
-        payload = json.loads(body.decode("utf-8", errors="replace") or "{}")
-    except Exception:
+def body_model(body: bytes, payload: Optional[dict] = None) -> Optional[str]:
+    """The `model` field of a chat body, reusing `payload` when the caller has it."""
+    if payload is None:
+        try:
+            payload = json.loads(body.decode("utf-8", errors="replace") or "{}")
+        except Exception:
+            return None
+    if not isinstance(payload, dict):
         return None
     model = payload.get("model")
     return model if isinstance(model, str) and model else None

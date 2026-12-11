@@ -29,13 +29,16 @@ import threading
 from collections import OrderedDict
 from typing import Any, Dict, Optional, Tuple
 
-# Where the lane's token cost stops growing, in pixels.
-DEFAULT_MAX_PIXELS = 1_600_000
+# Where the lane's token cost stops growing, in pixels: 1024 tokens x (14*3)^2 px,
+# straight from the desktop client's tokeniser constants.
+DEFAULT_MAX_PIXELS = 1024 * (14 * 3) ** 2
+# Above this, decoding the source costs more than any resize could save.
+MAX_SOURCE_PIXELS = 40_000_000
 # `detail: "low"` means "you may lose detail": half a megapixel is plenty for layout,
 # and it costs a fraction of the tokens (area is what the lane charges for).
-LOW_DETAIL_MAX_PIXELS = 250_000
-# Long-side safety net for extreme aspect ratios.
-DEFAULT_MAX_DIMENSION = 4096
+LOW_DETAIL_MAX_PIXELS = 512 * 512
+# Long-side safety net for extreme aspect ratios (the client's request cap is 3000).
+DEFAULT_MAX_DIMENSION = 3000
 JPEG_QUALITY = 85
 
 # The same history image is re-sent on every turn of a conversation, so a resize is
@@ -210,7 +213,9 @@ def _encode(
         flat = False
     png = to_png() if (lossless_source and flat) else None
     jpegs = []
-    for quality in (JPEG_QUALITY, 75, 65, 55, 45):
+    # The ladder must reach low enough to actually meet a 120 KB cap on a dense
+    # screenshot, or the cap becomes advisory.
+    for quality in (JPEG_QUALITY, 75, 65, 55, 45, 35, 25):
         payload = to_jpeg(quality)
         jpegs.append(payload)
         if fits(payload):
@@ -226,7 +231,15 @@ def _encode(
         return min(fitting, key=len), "image/jpeg"
     if png is not None and fits(png):
         return png, "image/png"
-    return None
+    # Nothing reaches the cap. Return the smallest encode anyway: the caller's budget
+    # pass decides whether that is still too large to send, and dropping the image
+    # here would lose a screenshot the lane could have accepted.
+    smallest = min(
+        (p for p in [png, *jpegs] if p is not None), key=len, default=None
+    )
+    if smallest is None:
+        return None
+    return smallest, ("image/png" if smallest is png else "image/jpeg")
 
 
 def shrink(
@@ -244,6 +257,10 @@ def shrink(
     """
     original = image_dimensions(data)
     if original is None:
+        return None
+    # Refuse a decompression bomb before Pillow decodes the raster: a 12000x12000
+    # PNG is 144 MP and would allocate ~430 MB just to be shrunk back down.
+    if original[0] * original[1] > MAX_SOURCE_PIXELS:
         return None
     target = _target_size(original, max_pixels, max_dimension)
     oversized = max_bytes is not None and len(data) > max_bytes
@@ -274,6 +291,10 @@ def shrink(
             lossless = (media_type or "").lower() not in {"image/jpeg", "image/jpg"}
             encoded = _encode(image, max_bytes, lossless)
     except (UnidentifiedImageError, OSError, ValueError):
+        return None
+    except Exception:
+        # `DecompressionBombError` and `MemoryError` are not ValueError subclasses, and
+        # the documented contract is that a broken image is forwarded untouched.
         return None
     if encoded is None:
         return None

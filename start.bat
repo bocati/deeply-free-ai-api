@@ -71,23 +71,43 @@ if errorlevel 1 (
 )
 
 rem --- Dependencies -----------------------------------------------------------
-"%VENV_PY%" -c "import flask, httpx, dotenv, libsql_client, waitress" >nul 2>nul
-if errorlevel 1 (
-  echo [..] Installing dependencies
-  "%VENV_PY%" -m pip install --upgrade pip
-  if errorlevel 1 (
-    echo [ERROR] pip upgrade failed
-    exit /b 1
-  )
-  "%VENV_PY%" -m pip install -r requirements.txt
-  if errorlevel 1 (
-    echo [ERROR] Dependency installation failed
-    exit /b 1
-  )
-  echo [OK] Dependencies installed
-) else (
-  echo [OK] Dependencies present
+rem Install when the venv has no record of this requirements.txt, or the file changed.
+rem The old `import flask, httpx, dotenv, waitress` probe could not see a dependency
+rem added later, and it hardcoded the import names (python-dotenv imports as `dotenv`).
+if not exist "requirements.txt" (
+  echo [ERROR] requirements.txt is missing; re-download the project.
+  exit /b 1
 )
+set "DEPS_STAMP=%~dp0.venv\.requirements.stamp"
+set "REQ_STAMP="
+for /f "skip=1 delims=" %%h in ('certutil -hashfile "requirements.txt" SHA256 2^>nul') do (
+  if not defined REQ_STAMP set "REQ_STAMP=%%h"
+)
+set "OLD_STAMP="
+if exist "%DEPS_STAMP%" set /p OLD_STAMP=<"%DEPS_STAMP%"
+if not defined REQ_STAMP (
+  echo [..] Installing dependencies
+) else if /I "%REQ_STAMP%"=="%OLD_STAMP%" (
+  echo [OK] Dependencies present
+) else (
+  echo [..] Installing dependencies
+)
+if defined REQ_STAMP if /I "%REQ_STAMP%"=="%OLD_STAMP%" goto :deps_done
+"%VENV_PY%" -m pip install --upgrade pip
+if errorlevel 1 (
+  echo [ERROR] pip upgrade failed
+  exit /b 1
+)
+"%VENV_PY%" -m pip install -r requirements.txt
+if errorlevel 1 (
+  echo [ERROR] Dependency installation failed
+  exit /b 1
+)
+if defined REQ_STAMP (
+  >"%DEPS_STAMP%" echo %REQ_STAMP%
+)
+echo [OK] Dependencies installed
+:deps_done
 
 rem --- Run --------------------------------------------------------------------
 echo ==^> Starting proxy

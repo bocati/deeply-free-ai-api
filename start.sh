@@ -76,10 +76,20 @@ if ! "$VIRTUAL_PY" -m pip --version >/dev/null 2>&1; then
 fi
 
 # --- Dependencies -------------------------------------------------------------
-if ! "$VIRTUAL_PY" -c "import flask, httpx, dotenv, libsql_client, waitress" >/dev/null 2>&1; then
+# Install when the venv has no record of this requirements.txt, or the file changed.
+# The old `import flask, httpx, dotenv, waitress` probe could not see a dependency
+# added later, and it hardcoded the import names (python-dotenv imports as `dotenv`).
+if [ ! -f "requirements.txt" ]; then
+  echo "[ERROR] requirements.txt is missing; re-download the project."
+  exit 1
+fi
+DEPS_STAMP=".venv/.requirements.stamp"
+REQ_STAMP="$(cksum < requirements.txt | awk '{print $1 "-" $2}')"
+if [ ! -f "$DEPS_STAMP" ] || [ "$(cat "$DEPS_STAMP")" != "$REQ_STAMP" ]; then
   echo "[..] Installing dependencies"
   "$VIRTUAL_PY" -m pip install --upgrade pip
   "$VIRTUAL_PY" -m pip install -r requirements.txt
+  printf '%s\n' "$REQ_STAMP" > "$DEPS_STAMP"
   echo "[OK] Dependencies installed"
 else
   echo "[OK] Dependencies present"

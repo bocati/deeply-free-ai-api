@@ -227,9 +227,13 @@ def _split_data_url(url: str) -> Optional[Tuple[str, str]]:
     """Split `data:<mime>[;param];base64,<payload>` into (mime, payload)."""
     if not url.startswith("data:"):
         return None
-    header, _, payload = url[5:].partition(",")
-    if not _:
+    # `find`-based split: `url[5:].partition(",")` copies the whole multi-MiB payload
+    # twice, once only to recover a ten-byte MIME.
+    comma = url.find(",", 5)
+    if comma < 0:
         return None
+    header = url[5:comma]
+    payload = url[comma + 1:]
     params = [p.strip().lower() for p in header.split(";") if p.strip()]
     mime = params[0] if params and "/" in params[0] else "text/plain"
     if "base64" not in params:
@@ -240,8 +244,10 @@ def _split_data_url(url: str) -> Optional[Tuple[str, str]]:
 
 def _base64_raw_size(payload: str) -> int:
     """Decoded byte count of a base64 payload without decoding it."""
-    length = len(payload.rstrip("="))
-    return (length * 3) // 4
+    end = len(payload)
+    while end and payload[end - 1] == "=":
+        end -= 1
+    return (end * 3) // 4
 
 
 def _decode_base64(payload: str) -> bytes:
@@ -340,6 +346,10 @@ def _looks_textual(name: str, media_type: str) -> bool:
     return any(lower.endswith(ext) for ext in TEXT_EXTENSIONS)
 
 
+# Bounds for dependency-free document extraction (decompression bombs).
+_MAX_DOCX_XML_BYTES = 8 * 1024 * 1024
+_MAX_PDF_STREAM_BYTES = 4 * 1024 * 1024
+
 _PDF_TEXT_OPERATOR_RE = re.compile(rb"\((?:\\.|[^\\()])*\)\s*Tj|\[(?:[^\[\]]*)\]\s*TJ", re.S)
 _PDF_STRING_RE = re.compile(rb"\((?:\\.|[^\\()])*\)", re.S)
 
@@ -390,7 +400,9 @@ def extract_pdf_text(data: bytes) -> str:
         inflated = None
         for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
             try:
-                inflated = zlib.decompress(raw, wbits)
+                # Bounded inflate: a stream bomb must not allocate its full output.
+                inflater = zlib.decompressobj(wbits)
+                inflated = inflater.decompress(raw, _MAX_PDF_STREAM_BYTES)
                 break
             except zlib.error:
                 continue
@@ -412,7 +424,11 @@ def extract_docx_text(data: bytes) -> str:
     """Extract paragraph text from a .docx (zip + document.xml), no dependency."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            xml = archive.read("word/document.xml")
+            info = archive.getinfo("word/document.xml")
+            # Deflate reaches ~1000:1; a 1 MiB .docx could otherwise expand to 1 GiB.
+            if info.file_size > _MAX_DOCX_XML_BYTES:
+                return ""
+            xml = archive.read(info)
     except (KeyError, zipfile.BadZipFile, OSError):
         return ""
     # Paragraph and break tags become newlines before tags are stripped.
@@ -437,10 +453,14 @@ def extract_text_from_file(name: str, media_type: str, data: bytes, settings: Se
             return None
         return _truncate_text(text, settings)
     if _looks_textual(name, media):
+        # Decode only what can survive the cap: UTF-8 is at most 4 bytes per char, so
+        # this bounds a 20 MiB attachment to the ~200k chars actually kept.
+        limit = max(0, int(getattr(settings, "file_text_max_chars", 200_000)))
+        head = data[: limit * 4] if limit else data
         try:
-            text = data.decode("utf-8-sig")
+            text = head.decode("utf-8-sig")
         except UnicodeDecodeError:
-            text = data.decode("latin-1", errors="replace")
+            text = head.decode("latin-1", errors="replace")
         if not text.strip():
             return None
         return _truncate_text(text, settings)
@@ -759,13 +779,15 @@ def _apply_image_budgets(
             split = _split_data_url(data_url)
             payload = split[1] if split else ""
             declared = split[0] if split else "image/*"
-            raw = _decode_base64(payload) if payload else b""
-            sniffed = sniff_image_type(raw)
+            # Twelve magic bytes are enough to identify the type; decoding the whole
+            # multi-MiB payload here cost 1.75x its size on every image, every turn.
+            sniffed = sniff_image_type(_decode_base64(payload[:24])) if payload else None
+            raw = b""
             if sniffed and sniffed != declared:
                 image.url = f"data:{sniffed};base64,{payload}"
             if declared not in ACCEPTED_IMAGE_TYPES and sniffed is None:
                 report.note(f"image type {declared}")
-            if raw and settings.request_image_max_pixels:
+            if payload and settings.request_image_max_pixels:
                 # The lane tokenises up to ~1.6 MP and discards the rest, so scaling to
                 # that budget costs the model nothing and saves the upload; it also lets
                 # an image that would be dropped for its byte size travel anyway.
@@ -781,7 +803,7 @@ def _apply_image_budgets(
                 if slot_index != newest and history_budget:
                     budget = min(budget, history_budget)
                 shrunk = images.shrink(
-                    raw,
+                    _decode_base64(payload),
                     sniffed or declared,
                     max_pixels=budget,
                     max_bytes=settings.request_image_max_bytes,
@@ -920,7 +942,9 @@ def normalize_chat_request(
 
     changed = (
         report.changed
-        or bool(slots)
+        or report.images_resized > 0
+        or report.images_inlined > 0
+        or report.images_offloaded > 0
         or bool(report.files_as_text)
         or bool(report.files_unreadable)
         or bool(report.audio_dropped)

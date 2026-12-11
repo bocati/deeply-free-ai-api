@@ -45,13 +45,14 @@ def _effort_disabled(value: Any) -> bool:
     return isinstance(value, str) and value.strip().lower() in {"none", "off", "disabled"}
 
 
-def reasoning_disabled(body: bytes) -> bool:
+def reasoning_disabled(body: bytes, payload: Optional[Dict[str, Any]] = None) -> bool:
     """True when the client explicitly asked for no reasoning.
 
     The proxy never adds or rewrites an effort level; this only decides whether a
     caller's explicit `none`/`off` should suppress reasoning-key routing.
     """
-    payload = payload_dict(body)
+    if payload is None:
+        payload = payload_dict(body)
     if not payload:
         return False
     if _effort_disabled(payload.get("reasoning_effort")):
@@ -71,15 +72,17 @@ def reasoning_disabled(body: bytes) -> bool:
     return False
 
 
-def wants_reasoning(body: bytes) -> bool:
+def wants_reasoning(body: bytes, payload: Optional[Dict[str, Any]] = None) -> bool:
     """True when the client asked for reasoning, in any of the usual dialects.
 
     This reads the request; it never writes to it. `reasoning_effort` is the OpenAI
     chat-completions field, while `reasoning` and `thinking` are the OpenRouter and
-    provider-native shapes some harnesses send.
+    provider-native shapes some harnesses send. Pass `payload` when the caller has
+    already parsed the body.
     """
-    payload = payload_dict(body)
-    if not payload or reasoning_disabled(body):
+    if payload is None:
+        payload = payload_dict(body)
+    if not payload or reasoning_disabled(body, payload):
         return False
     effort = payload.get("reasoning_effort")
     if isinstance(effort, str) and effort.strip():
@@ -202,7 +205,7 @@ class ReasoningLog:
         # field name -> events that carried text in it
         self.present: Dict[str, int] = {}
         self._kept_chars = 0
-        self._pending = b""
+        self._pending = bytearray()
         self._json = bytearray()
         self._text: List[str] = []
         # The assistant message this reasoning produced: its text and tool calls are the
@@ -215,12 +218,18 @@ class ReasoningLog:
         self.bytes += len(chunk)
         self.chunks += 1
         if self.sse:
+            # bytearray + find: `bytes +=` recopies the whole pending line per chunk,
+            # which is quadratic for the long argument deltas tool calls emit.
             self._pending += chunk
-            while b"\n" in self._pending:
-                line, self._pending = self._pending.split(b"\n", 1)
+            while True:
+                cut = self._pending.find(b"\n")
+                if cut < 0:
+                    break
+                line = bytes(self._pending[:cut])
+                del self._pending[: cut + 1]
                 self._line(line)
             if len(self._pending) > _SSE_LINE_LIMIT:
-                self._pending = b""
+                self._pending = bytearray()
             return
         if len(self._json) < _JSON_LIMIT:
             self._json += chunk
@@ -228,8 +237,8 @@ class ReasoningLog:
     def close(self) -> None:
         if self.sse:
             if self._pending.strip():
-                self._line(self._pending)
-            self._pending = b""
+                self._line(bytes(self._pending))
+            self._pending = bytearray()
         elif self._json:
             self._document(bytes(self._json))
             self._json = bytearray()
@@ -288,16 +297,35 @@ class ReasoningLog:
                 if isinstance(function.get("name"), str) and function["name"]:
                     slot["function"]["name"] = function["name"]
                 if isinstance(function.get("arguments"), str):
-                    slot["function"]["arguments"] += function["arguments"]
+                    slot.setdefault("_arg_parts", []).append(function["arguments"])
 
     def tool_calls(self) -> List[Dict[str, Any]]:
-        return [self._tools[index] for index in sorted(self._tools)]
+        """The assembled tool calls. Argument fragments are joined once, here.
 
-    def _document(self, raw: bytes) -> None:
-        try:
-            payload = json.loads(raw.decode("utf-8", errors="replace"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            return
+        Concatenating each delta into the slot copied the whole argument string per
+        delta: a 100 KB argument in 50-byte pieces moved ~100 MB.
+        """
+        calls: List[Dict[str, Any]] = []
+        for index in sorted(self._tools):
+            slot = self._tools[index]
+            parts = slot.pop("_arg_parts", None)
+            if parts:
+                slot["function"]["arguments"] = "".join(parts)
+            calls.append(slot)
+        return calls
+
+    def observe(self, payload: Any) -> None:
+        """Record one already-parsed event (the relay parses each line exactly once)."""
+        self._document(None, parsed=payload)
+
+    def _document(self, raw: Optional[bytes], parsed: Any = None) -> None:
+        if parsed is None:
+            try:
+                payload = json.loads(raw.decode("utf-8", errors="replace"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return
+        else:
+            payload = parsed
         self._capture(payload)
         found = _reasoning_from_payload(payload)
         if not found:
@@ -377,92 +405,135 @@ def mirror_reasoning_content(stream: Iterator[bytes], content_type: str) -> Iter
     `delta.reasoning_details` alone) while most OpenAI-compatible clients read
     `reasoning_content`. Lines without reasoning text pass through unchanged, so the
     response stays byte-identical unless it needs the alias.
+
+    Thin wrapper over `relay_chat_stream`: one SSE parser serves the relay, the log
+    sink and this alias, so a turn can never be decoded twice.
     """
-    if "text/event-stream" not in (content_type or "").lower():
-        raw = bytearray()
-        for chunk in stream:
-            raw += chunk
-            if len(raw) > _JSON_LIMIT:
-                yield bytes(raw)
-                yield from stream
-                return
-        try:
-            payload = json.loads(bytes(raw).decode("utf-8", errors="replace"))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            yield bytes(raw)
-            return
-        if _with_reasoning_content(payload):
-            yield json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        else:
-            yield bytes(raw)
-        return
-
-    pending = b""
-    for chunk in stream:
-        pending += chunk
-        while b"\n" in pending:
-            line, pending = pending.split(b"\n", 1)
-            yield _mirrored_line(line) + b"\n"
-        if len(pending) > _SSE_LINE_LIMIT:
-            yield pending
-            pending = b""
-    if pending:
-        yield _mirrored_line(pending)
+    yield from relay_chat_stream(stream, content_type, None, mirror=True)
 
 
-def log_reasoning_stream(
+def relay_chat_stream(
     stream: Iterator[bytes],
     content_type: str,
-    settings: Settings,
+    settings: Optional[Settings] = None,
     model: str = "",
     expect: bool = False,
     on_reasoning: Optional[Callable[[], None]] = None,
     on_complete: Optional[Callable[[str, List[Dict[str, Any]], str], None]] = None,
+    mirror: bool = True,
 ) -> Iterator[bytes]:
-    """Relay chunks unchanged, then log the reasoning text they carried."""
-    sink = ReasoningLog(content_type, settings.reasoning_log_max_chars)
-    debug = bool(settings.debug)
+    """Relay a chat stream once, logging the reasoning and adding the OpenAI alias.
+
+    Both transforms used to run as separate wrappers, each parsing every `data:` line,
+    so a chat turn decoded each event twice. Here one parse feeds the log sink, the
+    replay cache and the alias, and lines that need neither still pass through the
+    exact bytes the upstream sent.
+    """
+    sink = ReasoningLog(content_type, getattr(settings, "reasoning_log_max_chars", 4000))
+    sse = "text/event-stream" in (content_type or "").lower()
+
+    def reline(raw: bytes, line: bytes) -> bytes:
+        stripped = line.strip()
+        if not stripped.startswith(b"data:"):
+            return line
+        data = stripped[5:].strip()
+        if not data or data == b"[DONE]":
+            return line
+        try:
+            payload = json.loads(data.decode("utf-8", errors="replace"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return line
+        sink.observe(payload)
+        if not mirror or not _with_reasoning_content(payload):
+            return line
+        return b"data: " + json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+
     try:
+        if not sse:
+            raw = bytearray()
+            overflowed = False
+            for chunk in stream:
+                if overflowed:
+                    yield chunk
+                    continue
+                raw += chunk
+                if len(raw) > _JSON_LIMIT:
+                    overflowed = True
+                    yield bytes(raw)
+                    continue
+            if overflowed:
+                return
+            payload = None
+            try:
+                payload = json.loads(bytes(raw).decode("utf-8", errors="replace"))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                yield bytes(raw)
+                return
+            sink.observe(payload)
+            if mirror and _with_reasoning_content(payload):
+                yield json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            else:
+                yield bytes(raw)
+            return
+
+        pending = bytearray()
         for chunk in stream:
-            sink.feed(chunk)
-            if debug:
-                log.debug("Relayed chunk %s (%s bytes)", sink.chunks, len(chunk))
-            yield chunk
+            pending += chunk
+            while True:
+                cut = pending.find(b"\n")
+                if cut < 0:
+                    break
+                line = bytes(pending[:cut])
+                del pending[: cut + 1]
+                yield reline(b"", line) + b"\n"
+            if len(pending) > _SSE_LINE_LIMIT:
+                yield bytes(pending)
+                pending = bytearray()
+        if pending:
+            yield reline(b"", bytes(pending))
     finally:
         sink.close()
         sink.complete(on_complete)
         if sink.total_chars and on_reasoning is not None:
-            # Evidence that this key's account really publishes reasoning text.
             try:
                 on_reasoning()
             except Exception:
                 pass
-        text = sink.text()
-        sources = [name for name in REASONING_FIELDS if sink.present.get(name)]
-        origin = f", from {'+'.join(sources)}" if sources else ""
-        if settings.log_reasoning and sink.total_chars:
-            shown = text
-            if text and sink.total_chars > len(text):
-                shown += (
-                    f"\n[truncated; {sink.total_chars} chars total, "
-                    f"REASONING_LOG_MAX_CHARS={settings.reasoning_log_max_chars}]"
-                )
-            log.info(
-                "Reasoning text received (%s chars, %s events, model=%s%s):\n%s",
-                sink.total_chars,
-                sink.events,
-                model or "unknown",
-                origin,
-                shown or "[hidden]",
+        _report_reasoning(sink, settings, model, expect)
+
+
+def _report_reasoning(
+    sink: "ReasoningLog", settings: Optional[Settings], model: str, expect: bool
+) -> None:
+    """Log what the turn reasoned, never more than the configured cap."""
+    if settings is None or not settings.log_reasoning:
+        return
+    text = sink.text()
+    sources = [name for name in REASONING_FIELDS if sink.present.get(name)]
+    origin = f", from {'+'.join(sources)}" if sources else ""
+    if sink.total_chars:
+        shown = text
+        if text and sink.total_chars > len(text):
+            shown += (
+                f"\n[truncated; {sink.total_chars} chars total, "
+                f"REASONING_LOG_MAX_CHARS={settings.reasoning_log_max_chars}]"
             )
-        elif settings.log_reasoning and expect:
-            log.info(
-                "No reasoning text in the response (%s bytes, %s chunks, model=%s); "
-                "the upstream sent none (it may still count reasoning_tokens)",
-                sink.bytes,
-                sink.chunks,
-                model or "unknown",
-            )
+        log.info(
+            "Reasoning text received (%s chars, %s events, model=%s%s):\n%s",
+            sink.total_chars,
+            sink.events,
+            model or "unknown",
+            origin,
+            shown or "[hidden]",
+        )
+    elif expect:
+        log.info(
+            "No reasoning text arrived (model=%s); the lane only emits it on the "
+            "attested path with a system message and an effort level",
+            model or "unknown",
+        )
 
 
 def order_for_reasoning(

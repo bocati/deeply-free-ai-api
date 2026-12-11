@@ -27,9 +27,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from src.atomic import atomic_write_text
+
 log = logging.getLogger(__name__)
 
-PROFILE_STORE_FILE = Path("data") / "key_profiles.json"
+# Serialises whole-file saves; the snapshot is taken under _lock inside this turn.
+_SAVE_LOCK = threading.Lock()
+
+PROFILE_STORE_FILE = Path(__file__).resolve().parents[2] / "data" / "key_profiles.json"
 
 # Firmware identifiers Windows reports when it has none; the client falls back to
 # MachineGuid for them, so a generated identity must never equal one of these.
@@ -203,20 +208,20 @@ class ProfileStore:
         self._profiles = loaded
 
     def save(self) -> None:
-        with self._lock:
-            payload = {
-                "version": 1,
-                "profiles": {k: p.to_dict() for k, p in self._profiles.items()},
-            }
-            text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-            path = self._path
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_name(f"{path.name}.tmp-{os.getpid()}")
-            temporary.write_text(text, encoding="utf-8")
-            os.replace(temporary, path)
-        except OSError:
-            log.info("Could not persist key profiles to %s", path)
+        # One writer at a time, and the snapshot is taken inside that writer's turn:
+        # two threads snapshotting then writing would let the older snapshot win.
+        with _SAVE_LOCK:
+            with self._lock:
+                payload = {
+                    "version": 1,
+                    "profiles": {k: p.to_dict() for k, p in self._profiles.items()},
+                }
+                text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+                path = self._path
+            try:
+                atomic_write_text(path, text)
+            except OSError:
+                log.info("Could not persist key profiles to %s", path)
 
     # -- access -------------------------------------------------------------
     def get(self, api_key: str) -> Optional[Profile]:
@@ -259,10 +264,18 @@ class ProfileStore:
             if created:
                 # A new or healed identity must survive a restart, or it would not be
                 # the same device next time (and the grant would move with it).
-                self.save()
-            return profile
+                # Save outside the lock: `os.fsync` is slow, and every other key's
+                # lookup would otherwise wait behind it.
+                pending = True
+            else:
+                pending = False
+        if pending:
+            self.save()
+        return profile
 
-    def record_boot(self, api_key: str, boot: BootRecord, grant: Optional[GrantRecord]) -> None:
+    def record_boot(
+        self, api_key: str, boot: BootRecord, grant: Optional[GrantRecord], *, save: bool = True
+    ) -> None:
         with self._lock:
             self._load()
             profile = self._profiles.get(key_id(api_key))
@@ -274,9 +287,10 @@ class ProfileStore:
             if grant is not None:
                 profile.last_grant = grant
             profile.last_error = None
-        self.save()
+        if save:
+            self.save()
 
-    def record_error(self, api_key: str, error: Optional[str]) -> None:
+    def record_error(self, api_key: str, error: Optional[str], *, save: bool = True) -> None:
         with self._lock:
             self._load()
             profile = self._profiles.get(key_id(api_key))
@@ -284,7 +298,17 @@ class ProfileStore:
                 return
             profile.updated_at = now_iso()
             profile.last_error = error
-        self.save()
+        if save:
+            self.save()
+
+    def forget(self, api_key: str) -> bool:
+        """Drop one key's identity (called when the key leaves the pool)."""
+        with self._lock:
+            self._load()
+            removed = self._profiles.pop(key_id(api_key), None) is not None
+        if removed:
+            self.save()
+        return removed
 
     def profiles(self) -> List[Profile]:
         with self._lock:

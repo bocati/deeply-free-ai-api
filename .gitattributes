@@ -2,5 +2,7 @@
 *.sh text eol=lf
 *.bat text eol=crlf
 *.png binary
+*.webp binary
+*.svg text
 *.gif binary
 *.ico binary

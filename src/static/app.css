@@ -202,7 +202,7 @@ h1 {
   width: 50%;
   z-index: 0;
   pointer-events: none;
-  background: url("assets/background_image.png") center / cover no-repeat;
+  background: url("assets/background_image.webp") center / cover no-repeat;
   opacity: .6;
   -webkit-mask-image: linear-gradient(to left, #000 0%, rgba(0, 0, 0, .9) 45%, rgba(0, 0, 0, .45) 72%, transparent 100%);
   mask-image: linear-gradient(to left, #000 0%, rgba(0, 0, 0, .9) 45%, rgba(0, 0, 0, .45) 72%, transparent 100%);
@@ -935,10 +935,14 @@ body.no-scroll { overflow: hidden; }
 .key-cell .key-value {
   font-size: .82rem;
   color: #cfe0ff;
+  /* A key long enough to wrap makes its row tall; that is the point: every
+     character stays visible and selectable for a clean copy. */
   word-break: break-all;
+  overflow-wrap: anywhere;
   border-color: var(--border);
   transition: filter .15s ease;
 }
+/* Blur is a shoulder-surfing screen, never the default: the row shows the key. */
 .key-cell .key-value.blurred {
   filter: blur(7px);
   -webkit-user-select: none;
@@ -962,7 +966,8 @@ body.no-scroll { overflow: hidden; }
 .icon-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
 .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.toggle-key-icon {
+.toggle-key-icon,
+.copy-key-icon {
   width: 17px;
   height: 17px;
   display: block;
