@@ -68,7 +68,7 @@
         <input type="password" name="api_key" placeholder="API key" required />
         <button type="submit">Add Key</button>
       </form>
-      <p class="hint">Keys are stored locally in the workspace database and tried in ascending ID order. Keys are shown in full so you can copy them; both buttons work per row.</p>
+      <p class="hint">Keys are stored locally in the workspace database and tried in ascending ID order. Keys start blurred; the eye reveals one row, and the copy button copies it while blurred.</p>
     </section>
 
     <section class="card">
@@ -105,12 +105,12 @@
             <td>{{ k.label }}</td>
             <td>
               <div class="key-cell">
-                <code class="key-value" data-full="{{ k.api_key }}">{{ k.api_key }}</code>
+                <code class="key-value blurred" data-full="{{ k.api_key }}" data-visible="false">{{ k.api_key }}</code>
                 <button type="button" class="icon-btn copy-key-btn" aria-label="Copy key" title="Copy key">
                   <img class="copy-key-icon" src="{{ url_for('static', filename='icons/copy-svgrepo-com.svg') }}" alt="" aria-hidden="true" />
                 </button>
-                <button type="button" class="icon-btn toggle-key-btn" aria-label="Hide key" title="Hide key">
-                  <img class="toggle-key-icon" src="{{ url_for('static', filename='icons/eye-slash-svgrepo-com.svg') }}" alt="" aria-hidden="true" />
+                <button type="button" class="icon-btn toggle-key-btn" aria-label="Show key" title="Show key">
+                  <img class="toggle-key-icon" src="{{ url_for('static', filename='icons/eye-svgrepo-com.svg') }}" alt="" aria-hidden="true" />
                 </button>
               </div>
             </td>
